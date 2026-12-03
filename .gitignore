@@ -1,0 +1,9 @@
+.env
+cookies.txt
+*.session
+__pycache__/
+tmp_voxlink/
+venv/
+*.db
+*.db-wal
+*.db-shm

@@ -1,0 +1,20 @@
+# Render.com "Blueprint" (ixtiyoriy). Qo'lda sozlasangiz ham bo'ladi — README_LITE.md ga qarang.
+services:
+  - type: web
+    name: voxlink-lite
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: MAX_CONCURRENT_JOBS
+        value: "1"
+      - key: SHAZAM_WORKERS
+        value: "1"

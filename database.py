@@ -1,0 +1,83 @@
+from datetime import datetime
+
+from sqlalchemy import String, Integer, BigInteger, DateTime, text, event
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from config import DATABASE_URL, IS_SQLITE
+
+if IS_SQLITE:
+    # O'z kompyuteringizda: oddiy fayl bazasi (voxlink.db). Hech qanday server kerak emas.
+    engine = create_async_engine(DATABASE_URL, echo=False, connect_args={"timeout": 30})
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _sqlite_pragmas(dbapi_conn, _record):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")   # bir vaqtda o'qish/yozish kamroq "database is locked" beradi
+        cur.close()
+else:
+    # Kichik hosting / Neon (bepul) uchun: ulanishlar soni kam, o'lik ulanishlar avtomatik yangilanadi.
+    # (Neon bepul bazasi bo'sh turganda uxlaydi — pool_pre_ping keyingi so'rovda uni uyg'otadi.)
+    engine = create_async_engine(
+        DATABASE_URL,
+        echo=False,
+        pool_size=5,
+        max_overflow=5,
+        pool_pre_ping=True,
+        pool_recycle=240,
+        connect_args={"timeout": 20},   # ulanib bo'lmasa 60 soniya emas, 20 soniyada xato bersin
+    )
+async_session = async_sessionmaker(engine, expire_on_commit=False)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    username: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    full_name: Mapped[str] = mapped_column(String(200))
+    lang: Mapped[str] = mapped_column(String(5), default="uz")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class SearchLog(Base):
+    """Foydalanuvchi harakatlari logi (qidiruv / yuklash / aniqlash) — faol foydalanuvchilarni hisoblash uchun."""
+    __tablename__ = "search_logs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    query: Mapped[str] = mapped_column(String(300))
+    media_type: Mapped[str] = mapped_column(String(10), default="music")  # music / download / recognize / lyrics
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class SentFile(Base):
+    """Telegram'ga bir marta yuborilgan fayllar keshi (file_id) — qayta yuklamaslik uchun (trafik tejaladi)."""
+    __tablename__ = "sent_files"
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    file_id: Mapped[str] = mapped_column(String(400))
+    title: Mapped[str] = mapped_column(String(300), default="")
+    hits: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+async def init_db():
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+        if IS_SQLITE:
+            return
+        # Agar bazada ESKI (katta bot) "users" jadvali bo'lsa: u yerdagi endi ishlatilmaydigan
+        # NOT NULL ustunlar (balance, xp, is_premium va h.k.) yangi foydalanuvchi qo'shishni to'sib qo'ymasligi uchun
+        # ularni NULL qabul qiladigan qilamiz. Ma'lumotlar o'chirilmaydi. Faqat HAQIQATDA mavjud ustunlarga tegiladi
+        # (mavjud bo'lmagan ustunga ALTER qilish PostgreSQL tranzaksiyasini buzib, jadvallar yaratilishini bekor qiladi).
+        keep = {c.name for c in User.__table__.columns}
+        res = await conn.execute(text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'users' "
+            "AND is_nullable = 'NO' AND column_default IS NULL"
+        ))
+        for (col,) in res.all():
+            if col not in keep:
+                await conn.execute(text(f'ALTER TABLE users ALTER COLUMN "{col}" DROP NOT NULL'))
