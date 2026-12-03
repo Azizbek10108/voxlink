@@ -8,6 +8,9 @@ YTDLP = [sys.executable, "-m", "yt_dlp"] if importlib.util.find_spec("yt_dlp") e
 import os
 import json
 import tempfile
+import shutil
+import time
+import uuid
 import re
 import logging
 
@@ -105,14 +108,61 @@ async def get_video_info(url: str) -> dict:
         return {"error": str(e)[:200]}
 
 
+def _cookies_file():
+    """
+    Cookies faylini topadi va yt-dlp uchun YOZISH MUMKIN bo'lgan vaqtinchalik nusxasini qaytaradi (yo'q bo'lsa — None).
+    Qidirish tartibi: COOKIES_FILE muhit o'zgaruvchisi -> /etc/secrets/cookies.txt (Render "Secret Files") -> ./cookies.txt.
+    Nusxa kerak: yt-dlp cookies faylini oxirida qayta yozadi, /etc/secrets esa faqat o'qish uchun.
+    Har chaqiruvga alohida nusxa — parallel jarayonlar bir-birining faylini buzmasligi uchun.
+    """
+    src = None
+    for cand in (os.environ.get("COOKIES_FILE", "").strip(), "/etc/secrets/cookies.txt", "cookies.txt"):
+        try:
+            if cand and os.path.isfile(cand) and os.path.getsize(cand) > 0:
+                src = cand
+                break
+        except OSError:
+            continue
+    if not src:
+        return None
+    tmp_root = tempfile.gettempdir()
+    try:
+        now = time.time()
+        for f in os.listdir(tmp_root):                       # eskirgan nusxalarni tozalash (30 daqiqadan eski)
+            if f.startswith("ytdlp_cookies_"):
+                fp = os.path.join(tmp_root, f)
+                if now - os.path.getmtime(fp) > 1800:
+                    os.remove(fp)
+    except Exception:
+        pass
+    try:
+        dst = os.path.join(tmp_root, f"ytdlp_cookies_{uuid.uuid4().hex}.txt")
+        shutil.copyfile(src, dst)
+        return dst
+    except Exception:
+        return src
+
+
+def has_cookies() -> bool:
+    """Cookies fayli bormi (ishga tushganda logga yozish uchun)."""
+    for cand in (os.environ.get("COOKIES_FILE", "").strip(), "/etc/secrets/cookies.txt", "cookies.txt"):
+        try:
+            if cand and os.path.isfile(cand) and os.path.getsize(cand) > 0:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _ytdlp_common_args(with_cookies: bool = True) -> list:
     """Hamma yt-dlp chaqiruvlari uchun umumiy bayroqlar: JS challenge yechuvchi, proksi (bo'lsa), cookies (bo'lsa)."""
     args = ["--remote-components", "ejs:github", "--extractor-retries", "2", "--socket-timeout", "20"]
     proxy = os.environ.get("YTDLP_PROXY", "").strip()
     if proxy:
         args += ["--proxy", proxy]
-    if with_cookies and os.path.exists("cookies.txt"):
-        args += ["--cookies", "cookies.txt"]
+    ck = _cookies_file() if with_cookies else None
+    if ck:
+        args += ["--cookies", ck]
     return args
 
 
@@ -336,9 +386,8 @@ async def download_audio(url: str, fmt: str = "mp3") -> tuple:
             tmpdir = tempfile.mkdtemp()
             output_template = os.path.join(tmpdir, "%(title)s.%(ext)s")
             # Cookies fayli bormi tekshirish
-            cookies_args = []
-            if os.path.exists("cookies.txt"):
-                cookies_args = ["--cookies", "cookies.txt"]
+            ck = _cookies_file()
+            cookies_args = ["--cookies", ck] if ck else []
 
             cmd = [
                 *YTDLP, "--no-progress", "-x",
@@ -614,11 +663,11 @@ def _ytdlp_strategies(url: str, out_template: str, audio_quality: str = "3") -> 
     ]
     proxy = os.environ.get("YTDLP_PROXY", "").strip()
     proxy_args = ["--proxy", proxy] if proxy else []
-    has_cookies = os.path.exists("cookies.txt")
+    ck = _cookies_file()
 
     strategies = []
-    if has_cookies:
-        strategies.append(base + proxy_args + ["--cookies", "cookies.txt", url])
+    if ck:
+        strategies.append(base + proxy_args + ["--cookies", ck, url])
     strategies.append(base + proxy_args + [url])
     return strategies
 

@@ -125,6 +125,11 @@ def _db_error_message(err: Exception) -> str:
 async def main():
     preflight()
     setup_ffmpeg()
+    from utils.downloader import has_cookies
+    if has_cookies():
+        logger.info("🍪 cookies fayli topildi (YouTube/Instagram uchun ishlatiladi)")
+    else:
+        logger.info("ℹ️ cookies fayli yo'q. YouTube serverda 'Sign in to confirm you're not a bot' desa — README_LITE.md dagi cookies bo'limiga qarang.")
 
     if PORT:
         await start_web_server()   # avval port — hosting "ishga tushdi" deb ko'rsin
