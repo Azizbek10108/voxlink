@@ -1,11 +1,15 @@
+import os
+import uuid
 from datetime import datetime
 
 from sqlalchemy import String, Integer, BigInteger, DateTime, text, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from config import DATABASE_URL, IS_SQLITE
 
+is_pooler = False
 if IS_SQLITE:
     # O'z kompyuteringizda: oddiy fayl bazasi (voxlink.db). Hech qanday server kerak emas.
     engine = create_async_engine(DATABASE_URL, echo=False, connect_args={"timeout": 30})
@@ -18,14 +22,28 @@ if IS_SQLITE:
 else:
     # Kichik hosting / Neon (bepul) uchun: ulanishlar soni kam, o'lik ulanishlar avtomatik yangilanadi.
     # (Neon bepul bazasi bo'sh turganda uxlaydi — pool_pre_ping keyingi so'rovda uni uyg'otadi.)
+    _url = make_url(DATABASE_URL)
+    _connect_args = {"timeout": 20}   # ulanib bo'lmasa 60 soniya emas, 20 soniyada xato bersin
+
+    # Neon "-pooler" manzili (PgBouncer, transaction rejimi) va shunga o'xshash poolerlar (Supabase va h.k.):
+    # ular "prepared statement" larni ulanishlar orasida yo'qotadi -> parallel so'rovlarda
+    # `prepared statement "__asyncpg_stmt_N__" does not exist` xatosi chiqadi. Shuning uchun bunday manzillarda
+    # prepared statement keshi o'chiriladi va nomlari noyob qilinadi. Majburan yoqish: PGBOUNCER=1.
+    is_pooler = "pooler" in (_url.host or "") or os.getenv("PGBOUNCER", "") == "1"
+    if is_pooler:
+        _url = _url.update_query_dict({"prepared_statement_cache_size": "0"})
+        _connect_args.update({
+            "statement_cache_size": 0,
+            "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4()}__",
+        })
     engine = create_async_engine(
-        DATABASE_URL,
+        _url,
         echo=False,
         pool_size=5,
         max_overflow=5,
         pool_pre_ping=True,
         pool_recycle=240,
-        connect_args={"timeout": 20},   # ulanib bo'lmasa 60 soniya emas, 20 soniyada xato bersin
+        connect_args=_connect_args,
     )
 async_session = async_sessionmaker(engine, expire_on_commit=False)
 
