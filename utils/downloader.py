@@ -8,7 +8,6 @@ YTDLP = [sys.executable, "-m", "yt_dlp"] if importlib.util.find_spec("yt_dlp") e
 import os
 import json
 import tempfile
-import shutil
 import time
 import uuid
 import re
@@ -108,6 +107,32 @@ async def get_video_info(url: str) -> dict:
         return {"error": str(e)[:200]}
 
 
+def _write_clean_cookies(src: str, dst: str) -> None:
+    """
+    Cookies faylini yt-dlp talab qilgan Netscape formatiga keltirib yozadi:
+      • yangi qator belgisi LF (Windows'dan kelgan CRLF Linux'da "HTTP Error 400" beradi)
+      • BOM olib tashlanadi
+      • birinchi qator '# Netscape HTTP Cookie File' bo'lmasa — qo'shiladi
+      • veb-formaga qo'yilganda TAB'lar bo'sh joyga aylanib qolgan bo'lsa — qayta TAB'ga o'giriladi
+    """
+    with open(src, "rb") as f:
+        raw = f.read().decode("utf-8-sig", errors="ignore")
+    lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out = []
+    for ln in lines:
+        if not ln.strip():
+            continue
+        if not ln.startswith("#") and "\t" not in ln:
+            parts = ln.split(None, 6)                 # domen, flag, yo'l, secure, muddat, nom, qiymat
+            if len(parts) == 7:
+                ln = "\t".join(parts)
+        out.append(ln.rstrip())
+    if not out or not re.match(r"^# (Netscape )?HTTP Cookie File", out[0]):
+        out.insert(0, "# Netscape HTTP Cookie File")
+    with open(dst, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+
+
 def _cookies_file():
     """
     Cookies faylini topadi va yt-dlp uchun YOZISH MUMKIN bo'lgan vaqtinchalik nusxasini qaytaradi (yo'q bo'lsa — None).
@@ -137,7 +162,7 @@ def _cookies_file():
         pass
     try:
         dst = os.path.join(tmp_root, f"ytdlp_cookies_{uuid.uuid4().hex}.txt")
-        shutil.copyfile(src, dst)
+        _write_clean_cookies(src, dst)
         return dst
     except Exception:
         return src
