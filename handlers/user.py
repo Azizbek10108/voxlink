@@ -1,11 +1,8 @@
-import asyncio
 import html
 import logging
 import os
 import shutil
 import tempfile
-import time
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 
 from aiogram import Router, F
@@ -51,55 +48,28 @@ class LyricsState(StatesGroup):
 
 # ==================== YORDAMCHI FUNKSIYALAR ====================
 
-@asynccontextmanager
-async def timed(label: str, uid: int = 0):
-    """Qadam qancha vaqt olganini logga yozadi: '⏱ [uid] yuklash: 12.3 s'. Sekin joyni topish uchun."""
-    t0 = time.monotonic()
-    try:
-        yield
-    finally:
-        logger.info("⏱ [%s] %s: %.1f s", uid, label, time.monotonic() - t0)
-
-
-# Foydalanuvchi tili xotirada 10 daqiqa saqlanadi — har xabarda bazaga (Neon) borib kutmaslik uchun.
-lang_cache = TTLStore(ttl=600, max_items=20000)
-_bg_tasks: set = set()
-
-
 async def get_lang(tg_user) -> str:
     """Foydalanuvchi tilini qaytaradi; bazada bo'lmasa — yaratadi; ismi o'zgargan bo'lsa — yangilaydi."""
-    cached = lang_cache.get(tg_user.id)
-    if cached:
-        return cached
-    async with timed("baza: foydalanuvchi", tg_user.id):
-        async with async_session() as session:
-            user = await session.get(User, tg_user.id)
-            if not user:
-                lang = tg_user.language_code if tg_user.language_code in ("uz", "ru", "en", "es", "tr", "de") else "uz"
-                user = User(id=tg_user.id, username=tg_user.username, full_name=tg_user.full_name or "-", lang=lang)
-                session.add(user)
-                await session.commit()
-            elif user.username != tg_user.username or user.full_name != (tg_user.full_name or "-"):
-                user.username, user.full_name = tg_user.username, tg_user.full_name or "-"
-                await session.commit()
-            lang_cache[tg_user.id] = user.lang or "uz"
-            return user.lang or "uz"
+    async with async_session() as session:
+        user = await session.get(User, tg_user.id)
+        if not user:
+            lang = tg_user.language_code if tg_user.language_code in ("uz", "ru", "en", "es", "tr", "de") else "uz"
+            user = User(id=tg_user.id, username=tg_user.username, full_name=tg_user.full_name or "-", lang=lang)
+            session.add(user)
+            await session.commit()
+        elif user.username != tg_user.username or user.full_name != (tg_user.full_name or "-"):
+            user.username, user.full_name = tg_user.username, tg_user.full_name or "-"
+            await session.commit()
+        return user.lang or "uz"
 
 
-async def _log_action(uid: int, query: str, media_type: str):
+async def log_action(uid: int, query: str, media_type: str):
     try:
         async with async_session() as session:
             session.add(SearchLog(user_id=uid, query=(query or "")[:300], media_type=media_type))
             await session.commit()
     except Exception as e:
         logger.warning("log_action xatosi: %s", e)
-
-
-async def log_action(uid: int, query: str, media_type: str):
-    """Harakatni logga yozadi FON rejimida — foydalanuvchi javobni bazani kutmasdan oladi."""
-    task = asyncio.create_task(_log_action(uid, query, media_type))
-    _bg_tasks.add(task)
-    task.add_done_callback(_bg_tasks.discard)
 
 
 async def is_subscribed(bot, uid: int) -> bool:
@@ -158,9 +128,7 @@ async def _begin_job(message: Message, uid: int, lang: str) -> bool:
     if uid in _busy:
         await message.answer(t(lang, "busy"))
         return False
-    async with timed("baza: limit tekshiruvi", uid):
-        limited = await over_limit(uid)
-    if limited:
+    if await over_limit(uid):
         await message.answer(t(lang, "rate_limit", limit=HOURLY_LIMIT))
         return False
     _busy.add(uid)
@@ -191,8 +159,7 @@ async def deliver_audio(message: Message, uid: int, lang: str, url: str, duratio
             except Exception:
                 await drop_cached(ck)  # file_id eskirgan — qaytadan yuklaymiz
 
-        async with timed("MP3 yuklash+konvertatsiya", uid):
-            file_path, title = await download_audio(url, "mp3")
+        file_path, title = await download_audio(url, "mp3")
         if not file_path:
             await message.answer(t(lang, "ffmpeg_missing") if _is_ffmpeg_error(title) else f"❌ {title}")
             return
@@ -201,8 +168,7 @@ async def deliver_audio(message: Message, uid: int, lang: str, url: str, duratio
             return
         title = _clean_title(title)
         try:
-            async with timed("Telegram'ga yuborish (audio)", uid):
-                sent = await message.answer_audio(FSInputFile(file_path), title=title)
+            sent = await message.answer_audio(FSInputFile(file_path), title=title)
         except Exception as e:
             logger.warning("audio yuborilmadi: %s", e)
             await message.answer(t(lang, "err_send_failed"))
@@ -248,8 +214,7 @@ async def deliver_video(message: Message, uid: int, lang: str, url: str, duratio
             except Exception:
                 await drop_cached(ck)
 
-        async with timed("video yuklash", uid):
-            file_path, title = await download_video_light(url, TG_FILE_LIMIT_MB)
+        file_path, title = await download_video_light(url, TG_FILE_LIMIT_MB)
         if not file_path:
             if title == "TOO_BIG":
                 await message.answer(t(lang, "too_big"))
@@ -263,8 +228,7 @@ async def deliver_video(message: Message, uid: int, lang: str, url: str, duratio
             return
         title = _clean_title(title)
         try:
-            async with timed("Telegram'ga yuborish (video)", uid):
-                sent = await message.answer_video(FSInputFile(file_path), caption=title[:200], supports_streaming=True)
+            sent = await message.answer_video(FSInputFile(file_path), caption=title[:200], supports_streaming=True)
         except Exception as e:
             logger.warning("video yuborilmadi: %s", e)
             await message.answer(t(lang, "err_send_failed"))
@@ -335,7 +299,6 @@ async def set_language(callback: CallbackQuery):
         if user:
             user.lang = lang
             await session.commit()
-    lang_cache[callback.from_user.id] = lang
     try:
         await callback.message.edit_reply_markup()
     except Exception:
@@ -448,8 +411,7 @@ async def media_recognize(message: Message, state: FSMContext):
                                             or (".mp4" if (message.video or message.video_note) else ".mp3"))
         path = os.path.join(tmpdir, f"in_{media.file_unique_id}{ext}")
         await message.bot.download(media, destination=path)
-        async with timed("musiqa aniqlash (fayl)", uid):
-            result = await recognize_music(path)
+        result = await recognize_music(path)
         await log_action(uid, "[media]", "recognize")
         if result and result.get("found"):
             await show_recognized(message, uid, lang, result)
@@ -485,8 +447,7 @@ async def text_handler(message: Message, state: FSMContext):
             await message.answer(t(lang, "err_invalid_link"))
             return
         msg = await message.answer(t(lang, "getting_info"))
-        async with timed("havola ma'lumoti (yt-dlp)", uid):
-            info = await get_video_info(url)
+        info = await get_video_info(url)
         try:
             await msg.delete()
         except Exception:
@@ -506,8 +467,7 @@ async def text_handler(message: Message, state: FSMContext):
     # Oddiy matn — qo'shiq nomi bo'yicha qidirish
     await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
     msg = await message.answer(t(lang, "searching"))
-    async with timed("qidiruv (yt-dlp)", uid):
-        results = await search_media(text, limit=5)
+    results = await search_media(text, limit=5)
     try:
         await msg.delete()
     except Exception:
@@ -578,8 +538,7 @@ async def link_recognize(callback: CallbackQuery):
         if not file_path:
             await callback.message.answer(t(lang, "ffmpeg_missing") if _is_ffmpeg_error(err) else f"❌ {err}")
             return
-        async with timed("musiqa aniqlash (havola)", uid):
-            result = await recognize_music(file_path)
+        result = await recognize_music(file_path)
         await log_action(uid, url, "recognize")
         if result and result.get("found"):
             await show_recognized(callback.message, uid, lang, result)
