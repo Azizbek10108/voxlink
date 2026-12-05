@@ -66,6 +66,7 @@ def admin_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📊 Statistika (userlar)", callback_data="adm_stats")],
         [InlineKeyboardButton(text="📢 Xabar yuborish (reklama)", callback_data="adm_bcast")],
+        [InlineKeyboardButton(text="🩺 Diagnostika (sekinlik/xatolar)", callback_data="adm_diag")],
         [InlineKeyboardButton(text="🔄 Kutubxonalarni yangilash", callback_data="adm_update")],
     ])
 

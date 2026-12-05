@@ -18,6 +18,7 @@ from database import async_session, User, SearchLog
 from keyboards.buttons import (
     admin_menu_kb, admin_update_kb, admin_back_kb, admin_bcast_confirm_kb, admin_bcast_stop_kb,
 )
+from utils.diag import run_diagnostics
 from utils.downloader import self_update_ytdlp, get_versions, provider_status
 
 router = Router()
@@ -393,3 +394,28 @@ async def bcast_stop(callback: CallbackQuery):
         return
     _bcast["stop"] = True
     await callback.answer("⛔ To'xtatilmoqda...")
+
+
+# ==================== DIAGNOSTIKA ====================
+_diag = {"running": False}
+
+
+@router.callback_query(F.data == "adm_diag")
+async def admin_diag(callback: CallbackQuery):
+    """Serverning o'zida: protsessor tezligi, baza, YouTube, matn xizmatlari va Shazam qancha vaqt olishini o'lchaydi."""
+    if not await _guard(callback):
+        return
+    if _diag["running"]:
+        await callback.answer("⏳ Diagnostika allaqachon ketmoqda, kuting.", show_alert=True)
+        return
+    _diag["running"] = True
+    await callback.answer("⏳ Tekshirilmoqda...")
+    await _edit(callback, "🩺 <b>Diagnostika boshlandi...</b>\n\nBu 1–3 daqiqa olishi mumkin, kuting.", None)
+    try:
+        text_out = await run_diagnostics()
+    except Exception as e:  # noqa: BLE001
+        logger.exception("diagnostika xatosi")
+        text_out = f"❌ Diagnostika xatosi: {html.escape(str(e)[:200])}"
+    finally:
+        _diag["running"] = False
+    await _edit(callback, text_out[:4000], admin_back_kb("adm_diag"))

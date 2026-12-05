@@ -7,6 +7,7 @@ import importlib.util
 YTDLP = [sys.executable, "-m", "yt_dlp"] if importlib.util.find_spec("yt_dlp") else ["yt-dlp"]
 import os
 import json
+import shutil
 import tempfile
 import time
 import uuid
@@ -30,6 +31,9 @@ logger = logging.getLogger(__name__)
 # mp3 sifati: 0 (eng yaxshi, ~245 kbps) ... 9 (eng past). 5 ≈ 130 kbps: 40 daqiqalik audio ~40 MB,
 # ya'ni Telegram bot orqali yuborish chegarasiga (50 MB) sig'adi.
 AUDIO_QUALITY = os.environ.get("AUDIO_QUALITY", "5")
+# Musiqa aniqlash (sekin serverlar uchun sozlanadi):
+SHAZAM_TIMEOUT = int(os.environ.get("SHAZAM_TIMEOUT", "120"))              # bitta aniqlash uchun maksimal vaqt (soniya)
+SHAZAM_CLIP_SECONDS = int(os.environ.get("SHAZAM_CLIP_SECONDS", "20"))     # audio shu uzunlikka kesiladi (0 = kesmaslik)
 MAX_CONCURRENT_JOBS = max(1, int(os.environ.get("MAX_CONCURRENT_JOBS", "2")))
 _download_semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
 
@@ -122,13 +126,14 @@ def _write_clean_cookies(src: str, dst: str) -> None:
     for ln in lines:
         if not ln.strip():
             continue
+        if re.match(r"^\s*#?\s*(Netscape )?HTTP Cookie File\s*$", ln, re.I):
+            continue                                   # sarlavha ('#' tushib qolgan bo'lsa ham) — pastda to'g'ri qo'shiladi
         if not ln.startswith("#") and "\t" not in ln:
             parts = ln.split(None, 6)                 # domen, flag, yo'l, secure, muddat, nom, qiymat
             if len(parts) == 7:
                 ln = "\t".join(parts)
         out.append(ln.rstrip())
-    if not out or not re.match(r"^# (Netscape )?HTTP Cookie File", out[0]):
-        out.insert(0, "# Netscape HTTP Cookie File")
+    out.insert(0, "# Netscape HTTP Cookie File")
     with open(dst, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(out) + "\n")
 
@@ -563,6 +568,33 @@ _shazam_sem = asyncio.Semaphore(int(os.environ.get("SHAZAM_WORKERS", "1")))   # 
 _SHAZAM_WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shazam_worker.py")
 
 
+async def _make_clip(path: str) -> tuple:
+    """
+    Aniqlash uchun audioni qisqa bo'lakka (SHAZAM_CLIP_SECONDS) kesadi — Shazam uchun bir necha soniya yetarli,
+    uzun fayl esa sekin serverda protsessorni ortiqcha band qiladi. ffmpeg yo'q yoki xato bo'lsa — asl fayl qaytadi.
+    Qaytaradi: (yo'l, kesilgan_fayl_mi)
+    """
+    if SHAZAM_CLIP_SECONDS <= 0 or not shutil.which("ffmpeg"):
+        return path, False
+    out = os.path.join(os.path.dirname(path) or tempfile.gettempdir(), f"clip_{uuid.uuid4().hex[:8]}.wav")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-v", "error", "-i", path, "-t", str(SHAZAM_CLIP_SECONDS),
+            "-vn", "-ac", "1", "-ar", "44100", "-f", "wav", out,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(proc.wait(), timeout=60)
+        if proc.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 2000:
+            return out, True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("audio kesish xatosi: %s", e)
+    try:
+        os.remove(out)
+    except OSError:
+        pass
+    return path, False
+
+
 async def _recognize_shazam(audio_path: str) -> dict:
     """
     1-usul: shazamio — ALOHIDA jarayonda (shazam_worker.py). Shunday bo'lgani uchun:
@@ -575,15 +607,24 @@ async def _recognize_shazam(audio_path: str) -> dict:
     await _shazam_sem.acquire()
     _shazam_active += 1
     try:
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable, _SHAZAM_WORKER, audio_path,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
+        clip_path, is_clip = await _make_clip(audio_path)
         try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=75)
-        except asyncio.TimeoutError:
-            proc.kill()
-            return {"found": False, "error": "vaqt tugadi"}
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, _SHAZAM_WORKER, clip_path,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=SHAZAM_TIMEOUT)
+            except asyncio.TimeoutError:
+                proc.kill()
+                logger.warning("[Shazam] %d soniyada javob bermadi (server sekin bo'lishi mumkin)", SHAZAM_TIMEOUT)
+                return {"found": False, "error": "vaqt tugadi", "timeout": True}
+        finally:
+            if is_clip:
+                try:
+                    os.remove(clip_path)
+                except OSError:
+                    pass
         lines = [l for l in out.decode(errors="ignore").splitlines() if l.strip().startswith("{")]
         if not lines:
             return {"found": False, "error": "ishchi javob bermadi: " + err.decode(errors="ignore")[-150:]}
@@ -735,7 +776,7 @@ class _Breaker:
     Xizmat ketma-ket xato bersa, uni vaqtincha o'chiradi (qolganlari ishlashda davom etadi).
     Cooldown'dan keyin bitta sinov: yana xato bo'lsa — darhol qayta o'chadi.
     """
-    def __init__(self, name: str, threshold: int = 4, cooldown_s: int = 600):
+    def __init__(self, name: str, threshold: int = 4, cooldown_s: int = int(os.environ.get("PROVIDER_COOLDOWN_S", "180"))):
         self.name, self.threshold, self.cooldown_s = name, threshold, cooldown_s
         self.fails, self.until = 0, 0.0
 
@@ -797,6 +838,10 @@ async def recognize_music(source: str) -> dict:
                 continue
             result = await provider(audio_path)
             if result.get("skipped"):
+                continue
+            if result.get("timeout"):
+                # server sekin ishlayapti — bu xizmat nosozligi emas, shuning uchun xizmatni "o'chirib" qo'ymaymiz
+                logger.warning("[%s] vaqt tugadi — xizmat o'chirilmadi", br.name)
                 continue
             if result.get("error"):
                 br.failure(result["error"])

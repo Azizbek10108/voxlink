@@ -9,6 +9,7 @@ Ishlatilishi: python shazam_worker.py <audio_fayl>   ->   oxirgi qatorda JSON ch
 """
 import asyncio
 import json
+import os
 import sys
 
 
@@ -16,8 +17,9 @@ async def _main(path: str) -> dict:
     from shazamio import Shazam
     shazam = Shazam()
     result = await shazam.recognize(path)
-    if not result or "track" not in result:
-        result = await shazam.recognize(path)  # ikkinchi urinish
+    # Ikkinchi urinish vaqtni ikki baravar oshiradi — faqat SHAZAM_RETRY=1 bo'lsa (kuchli serverda)
+    if (not result or "track" not in result) and os.environ.get("SHAZAM_RETRY", "0") == "1":
+        result = await shazam.recognize(path)
     if result and "track" in result:
         t = result["track"]
         return {
