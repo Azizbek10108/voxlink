@@ -89,6 +89,28 @@ async def search_media(query: str, limit: int = 5) -> list:
         return []
 
 
+def _save_info_json(raw: bytes):
+    """yt-dlp --dump-json natijasini vaqtinchalik faylga yozadi (30 daqiqadan eskilarini tozalab). Xato bo'lsa None."""
+    try:
+        root = tempfile.gettempdir()
+        now = time.time()
+        for f in os.listdir(root):
+            if f.startswith("ytinfo_"):
+                fp = os.path.join(root, f)
+                try:
+                    if now - os.path.getmtime(fp) > 1800:
+                        os.remove(fp)
+                except OSError:
+                    pass
+        path = os.path.join(root, f"ytinfo_{uuid.uuid4().hex}.json")
+        with open(path, "wb") as f:
+            f.write(raw)
+        return path
+    except Exception as e:  # noqa: BLE001
+        logger.warning("info json saqlanmadi: %s", e)
+        return None
+
+
 async def get_video_info(url: str) -> dict:
     try:
         cmd = [*YTDLP, *_ytdlp_common_args(), "--dump-json", "--no-download", "--no-playlist", url]
@@ -101,6 +123,8 @@ async def get_video_info(url: str) -> dict:
                 "thumbnail": data.get("thumbnail"),
                 "duration": data.get("duration", 0),
                 "uploader": data.get("uploader", ""),
+                # Xom ma'lumot diskka saqlanadi: yuklashda sayt QAYTA tahlil qilinmaydi (sekin serverda ~yarmi vaqt tejaladi)
+                "_json": _save_info_json(stdout),
             }
         err_text = stderr.decode(errors="ignore").strip().splitlines()
         err_last = err_text[-1] if err_text else "noma'lum xato"
@@ -410,7 +434,7 @@ async def download_audio_snippet(url: str, seconds: int = 60) -> tuple:
 
 
 @auto_heal
-async def download_audio(url: str, fmt: str = "mp3") -> tuple:
+async def download_audio(url: str, fmt: str = "mp3", info_json: str = None) -> tuple:
     try:
         async with _download_semaphore:
             tmpdir = tempfile.mkdtemp()
@@ -419,8 +443,10 @@ async def download_audio(url: str, fmt: str = "mp3") -> tuple:
             ck = _cookies_file()
             cookies_args = ["--cookies", ck] if ck else []
 
-            cmd = [
+            base_cmd = [
                 *YTDLP, "--no-progress", "-x",
+                # m4a tanlansa: tayyor AAC (m4a) oqim olinadi va QAYTA KODLANMAYDI — mp3 ga o'tkazishdan ancha yengil
+                *(["-f", "ba[ext=m4a]/ba"] if fmt == "m4a" else []),
                 "--audio-format", fmt,
                 "--audio-quality", AUDIO_QUALITY,
                 "--output", output_template,
@@ -436,15 +462,16 @@ async def download_audio(url: str, fmt: str = "mp3") -> tuple:
                 "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
                 *cookies_args,
                 *(["--proxy", os.environ["YTDLP_PROXY"].strip()] if os.environ.get("YTDLP_PROXY", "").strip() else []),
-                url
             ]
+            use_json = bool(info_json and os.path.exists(info_json))
+            cmd = base_cmd + (["--load-info-json", info_json] if use_json else [url])
 
             # YouTube tomonidan vaqti-vaqti bilan chiqadigan "403 Forbidden"
             # xatosi ko'pincha VAQTINCHALIK bo'ladi — hech narsa o'zgartirmasdan
             # qayta urinilsa, ko'pincha muvaffaqiyatli o'tadi. Shuning uchun
             # aynan shu xato uchun avtomatik 2 marta qayta urinamiz.
             last_err = "noma'lum xato"
-            for attempt in range(3):
+            for attempt in range(4):
                 proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=1800)
                 if proc.returncode == 0:
@@ -454,7 +481,13 @@ async def download_audio(url: str, fmt: str = "mp3") -> tuple:
                         return file_path, os.path.splitext(files[0])[0]
                 err_text = stderr.decode(errors="ignore").strip().splitlines()
                 last_err = err_text[-1] if err_text else "noma'lum xato"
-                if "403" in last_err and attempt < 2:
+                if use_json:
+                    # saqlangan ma'lumot ishlamadi (havola muddati o'tgan bo'lishi mumkin) — havolaning o'zi bilan qayta urinamiz
+                    logger.info("load-info-json ishlamadi, havola bilan qayta uriniladi: %s", last_err[:120])
+                    use_json = False
+                    cmd = base_cmd + [url]
+                    continue
+                if "403" in last_err and attempt < 3:
                     await asyncio.sleep(3)
                     continue
                 break
@@ -465,7 +498,7 @@ async def download_audio(url: str, fmt: str = "mp3") -> tuple:
         return None, f"Xatolik: {e}"
 
 
-async def download_video_light(url: str, max_mb: int = 49) -> tuple:
+async def download_video_light(url: str, max_mb: int = 49, info_json: str = None) -> tuple:
     """
     YENGIL video: resurs kam sarflaydi.
       • eng ko'pi 480p va ~49 MB (Telegram bot chegarasi) — katta fayl umuman yuklanmaydi (--max-filesize)
@@ -480,7 +513,7 @@ async def download_video_light(url: str, max_mb: int = 49) -> tuple:
             fmt = (f"b[height<=480][ext=mp4][filesize<?{m}M]/b[height<=480][filesize<?{m}M]/"
                    f"bv*[height<=480][ext=mp4][filesize<?{m}M]+ba[ext=m4a]/bv*[height<=480][filesize<?{m}M]+ba/"
                    f"b[height<=360]/w[filesize<?{m}M]")   # oxirgi zaxira: eng past sifat (faqat baland sifat bo'lsa ham hajmi sig'sa)
-            cmd = [
+            base_cmd = [
                 *YTDLP, "--no-progress",
                 "-f", fmt,
                 "--merge-output-format", "mp4",
@@ -492,10 +525,11 @@ async def download_video_light(url: str, max_mb: int = 49) -> tuple:
                 "--extractor-retries", "3", "--fragment-retries", "3",
                 "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
                 *_ytdlp_common_args(),
-                url,
             ]
+            use_json = bool(info_json and os.path.exists(info_json))
+            cmd = base_cmd + (["--load-info-json", info_json] if use_json else [url])
             last_err = "noma'lum xato"
-            for attempt in range(2):
+            for attempt in range(3):
                 proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=600)
                 out_all = (stdout.decode(errors="ignore") + "\n" + stderr.decode(errors="ignore"))
@@ -506,7 +540,12 @@ async def download_video_light(url: str, max_mb: int = 49) -> tuple:
                     return os.path.join(tmpdir, files[0]), os.path.splitext(files[0])[0]
                 err_lines = stderr.decode(errors="ignore").strip().splitlines()
                 last_err = err_lines[-1] if err_lines else "noma'lum xato"
-                if "403" in last_err and attempt == 0:
+                if use_json:
+                    logger.info("load-info-json ishlamadi (video), havola bilan qayta uriniladi: %s", last_err[:120])
+                    use_json = False
+                    cmd = base_cmd + [url]
+                    continue
+                if "403" in last_err and attempt < 2:
                     await asyncio.sleep(3)
                     continue
                 break

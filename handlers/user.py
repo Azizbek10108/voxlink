@@ -37,6 +37,11 @@ from utils.memstore import TTLStore
 router = Router()
 logger = logging.getLogger(__name__)
 
+# Audio formati: mp3 (standart) yoki m4a. m4a qayta kodlashsiz olinadi — sekin serverda ancha tezroq.
+AUDIO_FORMAT = os.environ.get("AUDIO_FORMAT", "mp3").strip().lower()
+if AUDIO_FORMAT not in ("mp3", "m4a"):
+    AUDIO_FORMAT = "mp3"
+
 # Foydalanuvchi so'rovlari vaqtinchalik xotirada (30 daqiqa) saqlanadi.
 # Kalitlar: "<uid>:link" (url), "<uid>:info", "<uid>:results", "<uid>:rec" (aniqlangan qo'shiq)
 store = TTLStore(ttl=1800, max_items=5000)
@@ -169,7 +174,7 @@ async def _begin_job(message: Message, uid: int, lang: str) -> bool:
 
 # ==================== AUDIO YUBORISH (yuklab olish) ====================
 
-async def deliver_audio(message: Message, uid: int, lang: str, url: str, duration: int = 0):
+async def deliver_audio(message: Message, uid: int, lang: str, url: str, duration: int = 0, info_json: str = None):
     """Linkdan MP3 yuklab, foydalanuvchiga yuboradi (keshdan bo'lsa — qayta yuklamaydi)."""
     if duration and duration > MAX_AUDIO_MINUTES * 60:
         await message.answer(t(lang, "too_long", max=MAX_AUDIO_MINUTES))
@@ -180,8 +185,8 @@ async def deliver_audio(message: Message, uid: int, lang: str, url: str, duratio
     file_path = None
     try:
         await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_DOCUMENT)
-        progress = await message.answer(t(lang, "downloading_audio", fmt="MP3"))
-        ck = cache_key("a", "mp3", url)
+        progress = await message.answer(t(lang, "downloading_audio", fmt=AUDIO_FORMAT.upper()))
+        ck = cache_key("a", AUDIO_FORMAT, url)
         cached = await get_cached(ck)
         if cached:
             try:
@@ -192,7 +197,7 @@ async def deliver_audio(message: Message, uid: int, lang: str, url: str, duratio
                 await drop_cached(ck)  # file_id eskirgan — qaytadan yuklaymiz
 
         async with timed("MP3 yuklash+konvertatsiya", uid):
-            file_path, title = await download_audio(url, "mp3")
+            file_path, title = await download_audio(url, AUDIO_FORMAT, info_json=info_json)
         if not file_path:
             await message.answer(t(lang, "ffmpeg_missing") if _is_ffmpeg_error(title) else f"❌ {title}")
             return
@@ -226,7 +231,7 @@ async def deliver_audio(message: Message, uid: int, lang: str, url: str, duratio
 
 # ==================== YENGIL VIDEO (480p gacha, 50 MB gacha) ====================
 
-async def deliver_video(message: Message, uid: int, lang: str, url: str, duration: int = 0):
+async def deliver_video(message: Message, uid: int, lang: str, url: str, duration: int = 0, info_json: str = None):
     """Linkdan yengil video (480p gacha, ~49 MB gacha, qayta kodlashsiz) yuklab yuboradi."""
     if duration and duration > MAX_VIDEO_MINUTES * 60:
         await message.answer(t(lang, "video_too_long", max=MAX_VIDEO_MINUTES))
@@ -249,7 +254,7 @@ async def deliver_video(message: Message, uid: int, lang: str, url: str, duratio
                 await drop_cached(ck)
 
         async with timed("video yuklash", uid):
-            file_path, title = await download_video_light(url, TG_FILE_LIMIT_MB)
+            file_path, title = await download_video_light(url, TG_FILE_LIMIT_MB, info_json=info_json)
         if not file_path:
             if title == "TOO_BIG":
                 await message.answer(t(lang, "too_big"))
@@ -545,7 +550,7 @@ async def link_download(callback: CallbackQuery):
         await callback.message.answer(t(lang, "expired"))
         return
     info = store.get(f"{uid}:info") or {}
-    await deliver_audio(callback.message, uid, lang, url, int(info.get("duration") or 0))
+    await deliver_audio(callback.message, uid, lang, url, int(info.get("duration") or 0), info.get("_json"))
 
 
 @router.callback_query(F.data == "dl_video")
@@ -558,7 +563,7 @@ async def link_video(callback: CallbackQuery):
         await callback.message.answer(t(lang, "expired"))
         return
     info = store.get(f"{uid}:info") or {}
-    await deliver_video(callback.message, uid, lang, url, int(info.get("duration") or 0))
+    await deliver_video(callback.message, uid, lang, url, int(info.get("duration") or 0), info.get("_json"))
 
 
 @router.callback_query(F.data == "dl_recog")
