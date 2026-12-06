@@ -33,6 +33,14 @@ logger = logging.getLogger(__name__)
 # ya'ni Telegram bot orqali yuborish chegarasiga (50 MB) sig'adi.
 AUDIO_QUALITY = os.environ.get("AUDIO_QUALITY", "5")
 # Musiqa aniqlash (sekin serverlar uchun sozlanadi):
+# Yengil video: eng yuqori balandlik (piksel). Qayta kodlash YO'Q, shuning uchun RAM/CPU deyarli o'zgarmaydi —
+# oshadigan narsa fayl hajmi (yuklash/yuborish vaqti) va Telegram'ning 50 MB chegarasi. Hajm sig'masa, avtomatik past sifatga tushadi.
+try:
+    VIDEO_MAX_HEIGHT = int(os.environ.get("VIDEO_MAX_HEIGHT", "480"))
+except ValueError:
+    VIDEO_MAX_HEIGHT = 480
+if VIDEO_MAX_HEIGHT not in (240, 360, 480, 720, 1080):
+    VIDEO_MAX_HEIGHT = 480
 SHAZAM_TIMEOUT = int(os.environ.get("SHAZAM_TIMEOUT", "120"))              # bitta aniqlash uchun maksimal vaqt (soniya)
 SHAZAM_CLIP_SECONDS = int(os.environ.get("SHAZAM_CLIP_SECONDS", "20"))     # audio shu uzunlikka kesiladi (0 = kesmaslik)
 MAX_CONCURRENT_JOBS = max(1, int(os.environ.get("MAX_CONCURRENT_JOBS", "2")))
@@ -547,8 +555,14 @@ async def download_video_light(url: str, max_mb: int = 49, info_json: str = None
         async with _download_semaphore:
             tmpdir = tempfile.mkdtemp()
             m = int(max_mb)
-            fmt = (f"b[height<=480][ext=mp4][filesize<?{m}M]/b[height<=480][filesize<?{m}M]/"
-                   f"bv*[height<=480][ext=mp4][filesize<?{m}M]+ba[ext=m4a]/bv*[height<=480][filesize<?{m}M]+ba/"
+            h = VIDEO_MAX_HEIGHT
+            vm = max(5, m - 4)          # alohida video oqimi uchun chegara: audio (~4 MB) uchun joy qoldiriladi
+            # Eng yaxshisidan boshlab, hajmi sig'adiganini tanlaydi: h dan baland bo'lmagan formatlar ichidan ENG YAXSHISI,
+            # lekin hajmi (filesize yoki taxminiy filesize_approx) chegaradan oshmaydigan. Sig'masa — avtomatik pastroq sifat.
+            fmt = (f"b[height<={h}][ext=mp4][filesize<?{m}M][filesize_approx<?{m}M]/"
+                   f"b[height<={h}][filesize<?{m}M][filesize_approx<?{m}M]/"
+                   f"bv*[height<={h}][ext=mp4][filesize<?{vm}M][filesize_approx<?{vm}M]+ba[ext=m4a]/"
+                   f"bv*[height<={h}][filesize<?{vm}M][filesize_approx<?{vm}M]+ba/"
                    f"b[height<=360]/w[filesize<?{m}M]")   # oxirgi zaxira: eng past sifat (faqat baland sifat bo'lsa ham hajmi sig'sa)
             base_cmd = [
                 *YTDLP, "--no-progress",

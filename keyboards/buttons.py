@@ -1,6 +1,7 @@
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
 
 from locales.texts import t, TEXTS
+from utils.downloader import VIDEO_MAX_HEIGHT
 
 # Reply-tugmalar matni (har bir tilda) — handlerlar shu matnlar bo'yicha ishlaydi
 BTN_RECOGNIZE_TEXTS = {TEXTS[lg]["btn_download"] for lg in TEXTS}
@@ -43,7 +44,7 @@ def search_results_kb(results: list) -> InlineKeyboardMarkup:
 def link_actions_kb(lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=t(lang, "btn_audio"), callback_data="dl_audio")],
-        [InlineKeyboardButton(text=t(lang, "btn_video"), callback_data="dl_video")],
+        [InlineKeyboardButton(text=t(lang, "btn_video", h=VIDEO_MAX_HEIGHT), callback_data="dl_video")],
         [InlineKeyboardButton(text=t(lang, "btn_recognize"), callback_data="dl_recog")],
     ])
 
