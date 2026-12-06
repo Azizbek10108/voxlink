@@ -8,6 +8,7 @@ YTDLP = [sys.executable, "-m", "yt_dlp"] if importlib.util.find_spec("yt_dlp") e
 import os
 import json
 import shutil
+import signal
 import tempfile
 import time
 import uuid
@@ -36,6 +37,12 @@ SHAZAM_TIMEOUT = int(os.environ.get("SHAZAM_TIMEOUT", "120"))              # bit
 SHAZAM_CLIP_SECONDS = int(os.environ.get("SHAZAM_CLIP_SECONDS", "20"))     # audio shu uzunlikka kesiladi (0 = kesmaslik)
 MAX_CONCURRENT_JOBS = max(1, int(os.environ.get("MAX_CONCURRENT_JOBS", "2")))
 _download_semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+# Havola ma'lumotini olish va qidiruv ham yt-dlp ishga tushiradi — sekin serverda ular parallel ishlasa hammasi
+# sekinlashib, vaqt chegarasiga uriladi. Shuning uchun ular NAVBAT bilan ishlaydi (vaqt chegarasi faqat ishlash vaqtiga tegishli).
+_info_semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+INFO_TIMEOUT = int(os.environ.get("INFO_TIMEOUT", "90"))            # havola ma'lumoti (soniya)
+SEARCH_TIMEOUT = int(os.environ.get("SEARCH_TIMEOUT", "60"))        # qidiruv (soniya)
+DOWNLOAD_TIMEOUT = int(os.environ.get("DOWNLOAD_TIMEOUT", "420"))   # audio/video yuklash (soniya)
 
 
 def is_url(text: str) -> bool:
@@ -63,11 +70,49 @@ def is_valid_url(url: str) -> bool:
     return url.startswith("http://") or url.startswith("https://")
 
 
+def _kill_tree(proc) -> None:
+    """Jarayonni VA uning bolalarini (yt-dlp -> deno, ffmpeg) o'ldiradi."""
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)      # start_new_session bilan ishga tushirilgan — pid == guruh raqami
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+async def _run_proc(cmd: list, timeout: float, env: dict = None) -> tuple:
+    """
+    Tashqi jarayonni ishga tushiradi va (returncode, stdout, stderr) qaytaradi.
+    Vaqt tugasa yoki bekor qilinsa — jarayon o'ldiriladi. (Avval o'ldirilmasdi: u fonda ishlashda davom etib,
+    sekin serverning protsessorini band qilardi va keyingi so'rovlarni ham sekinlashtirardi.)
+    """
+    kwargs = {"stdout": asyncio.subprocess.PIPE, "stderr": asyncio.subprocess.PIPE}
+    if env is not None:
+        kwargs["env"] = env
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    proc = await asyncio.create_subprocess_exec(*cmd, **kwargs)
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except BaseException:                      # TimeoutError, CancelledError va h.k.
+        _kill_tree(proc)
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except Exception:
+            pass
+        raise
+    return proc.returncode, stdout, stderr
+
+
 async def search_media(query: str, limit: int = 5) -> list:
     try:
         cmd = [*YTDLP, f"ytsearch{limit}:{query}", "--dump-json", "--no-download", "--flat-playlist"]
-        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+        async with _info_semaphore:
+            _rc, stdout, _ = await _run_proc(cmd, SEARCH_TIMEOUT)
         results = []
         if stdout:
             for line in stdout.decode().strip().split('\n'):
@@ -114,9 +159,9 @@ def _save_info_json(raw: bytes):
 async def get_video_info(url: str) -> dict:
     try:
         cmd = [*YTDLP, *_ytdlp_common_args(), "--dump-json", "--no-download", "--no-playlist", url]
-        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=45)
-        if proc.returncode == 0 and stdout:
+        async with _info_semaphore:
+            rc, stdout, stderr = await _run_proc(cmd, INFO_TIMEOUT)
+        if rc == 0 and stdout:
             data = json.loads(stdout)
             return {
                 "title": data.get("title", "Noma'lum"),
@@ -247,12 +292,8 @@ async def _pip(args: list, timeout: int = 180) -> tuple:
     # PIP_BREAK_SYSTEM_PACKAGES: Ubuntu/Debian tizim Python'ida (PEP 668) pip "externally-managed-environment"
     # xatosi bilan yangilashni rad etadi — shu o'zgaruvchi bilan yangilash baribir ishlaydi.
     env = {**os.environ, "PIP_BREAK_SYSTEM_PACKAGES": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1"}
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "pip", *args,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
-    )
-    out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    return proc.returncode, out.decode(errors="ignore"), err.decode(errors="ignore")
+    code, out, err = await _run_proc([sys.executable, "-m", "pip", *args], timeout, env=env)
+    return code, out.decode(errors="ignore"), err.decode(errors="ignore")
 
 
 def _pkg_version(name: str):
@@ -267,10 +308,8 @@ def _pkg_version(name: str):
 async def _smoke_test(check_shazam: bool) -> bool:
     """Yangilangandan keyin ishlashini tekshiradi: yt-dlp versiya beradimi, shazamio import bo'ladimi."""
     async def run(cmd):
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
-        return proc.returncode, out.decode(errors="ignore")
+        code, out, _ = await _run_proc(cmd, 60)
+        return code, out.decode(errors="ignore")
     try:
         code, out = await run([*YTDLP, "--version"])
         if code != 0 or not out.strip():
@@ -417,9 +456,8 @@ async def download_audio_snippet(url: str, seconds: int = 60) -> tuple:
                 *_ytdlp_common_args(),
                 url
             ]
-            proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=90)
-            if proc.returncode == 0:
+            rc, stdout, stderr = await _run_proc(cmd, 90)
+            if rc == 0:
                 files = os.listdir(tmpdir)
                 if files:
                     file_path = os.path.join(tmpdir, files[0])
@@ -472,9 +510,8 @@ async def download_audio(url: str, fmt: str = "mp3", info_json: str = None) -> t
             # aynan shu xato uchun avtomatik 2 marta qayta urinamiz.
             last_err = "noma'lum xato"
             for attempt in range(4):
-                proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=1800)
-                if proc.returncode == 0:
+                rc, stdout, stderr = await _run_proc(cmd, DOWNLOAD_TIMEOUT)
+                if rc == 0:
                     files = os.listdir(tmpdir)
                     if files:
                         file_path = os.path.join(tmpdir, files[0])
@@ -530,13 +567,12 @@ async def download_video_light(url: str, max_mb: int = 49, info_json: str = None
             cmd = base_cmd + (["--load-info-json", info_json] if use_json else [url])
             last_err = "noma'lum xato"
             for attempt in range(3):
-                proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=600)
+                rc, stdout, stderr = await _run_proc(cmd, DOWNLOAD_TIMEOUT)
                 out_all = (stdout.decode(errors="ignore") + "\n" + stderr.decode(errors="ignore"))
                 if "larger than max-filesize" in out_all:
                     return None, "TOO_BIG"
                 files = [f for f in os.listdir(tmpdir) if not f.endswith((".part", ".ytdl"))]
-                if proc.returncode == 0 and files:
+                if rc == 0 and files:
                     return os.path.join(tmpdir, files[0]), os.path.splitext(files[0])[0]
                 err_lines = stderr.decode(errors="ignore").strip().splitlines()
                 last_err = err_lines[-1] if err_lines else "noma'lum xato"
@@ -617,13 +653,10 @@ async def _make_clip(path: str) -> tuple:
         return path, False
     out = os.path.join(os.path.dirname(path) or tempfile.gettempdir(), f"clip_{uuid.uuid4().hex[:8]}.wav")
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-y", "-v", "error", "-i", path, "-t", str(SHAZAM_CLIP_SECONDS),
-            "-vn", "-ac", "1", "-ar", "44100", "-f", "wav", out,
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-        )
-        await asyncio.wait_for(proc.wait(), timeout=60)
-        if proc.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 2000:
+        rc, _, _ = await _run_proc(
+            ["ffmpeg", "-y", "-v", "error", "-i", path, "-t", str(SHAZAM_CLIP_SECONDS),
+             "-vn", "-ac", "1", "-ar", "44100", "-f", "wav", out], 60)
+        if rc == 0 and os.path.exists(out) and os.path.getsize(out) > 2000:
             return out, True
     except Exception as e:  # noqa: BLE001
         logger.warning("audio kesish xatosi: %s", e)
@@ -788,10 +821,7 @@ async def _download_for_recognition(url: str) -> tuple:
         tmpdir = tempfile.mkdtemp()
         cmd = [c if c != "" else os.path.join(tmpdir, "audio.%(ext)s") for c in cmd]
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=90)
+            rc, _, stderr = await _run_proc(cmd, 90)
         except FileNotFoundError:
             logger.error("yt-dlp topilmadi (PATH ni tekshiring)")
             return None, "yt-dlp o'rnatilmagan"
@@ -801,7 +831,7 @@ async def _download_for_recognition(url: str) -> tuple:
             continue
 
         files = os.listdir(tmpdir)
-        if proc.returncode == 0 and files:
+        if rc == 0 and files:
             return os.path.join(tmpdir, files[0]), None
 
         lines = stderr.decode(errors="ignore").strip().splitlines()

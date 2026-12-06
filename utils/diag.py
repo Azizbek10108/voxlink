@@ -24,6 +24,32 @@ def _cpu_bench() -> float:
     return time.perf_counter() - t0
 
 
+def _proc_counts() -> dict:
+    """Hozir ishlayotgan yt-dlp / ffmpeg / deno jarayonlari soni (Linux). Hech kim yuklamayotganda 0 bo'lishi kerak."""
+    counts = {"yt-dlp": 0, "ffmpeg": 0, "deno": 0}
+    try:
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                argv = open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="ignore").split("\0")
+                state = open(f"/proc/{pid}/stat").read().split(") ")[-1].split()[0]
+            except Exception:
+                continue
+            if state == "Z" or not argv or not argv[0]:
+                continue
+            exe = os.path.basename(argv[0])
+            if exe == "ffmpeg":
+                counts["ffmpeg"] += 1
+            elif exe == "deno":
+                counts["deno"] += 1
+            elif exe.startswith("python") and any("yt_dlp" in a for a in argv):
+                counts["yt-dlp"] += 1
+    except Exception:
+        pass
+    return counts
+
+
 def _rss_mb() -> str:
     try:
         with open("/proc/self/status") as f:
@@ -64,6 +90,10 @@ async def run_diagnostics() -> str:
     out.append(f"{'✅' if cpu < 0.8 else '⚠️'} Protsessor testi: <b>{cpu:.2f} s</b> — {verdict}")
     out.append("   <i>(oddiy kompyuterda taxminan 0.08–0.3 s bo'ladi; 0.8 s dan ko'p bo'lsa — server sekin)</i>")
     out.append(f"🧠 Bot xotirasi: {_rss_mb()}")
+    pc = _proc_counts()
+    busy = sum(pc.values())
+    out.append(f"{'✅' if busy == 0 else '⚠️'} Fon jarayonlari: yt-dlp {pc['yt-dlp']}, ffmpeg {pc['ffmpeg']}, deno {pc['deno']}"
+               + ("" if busy == 0 else "  <i>(hech kim yuklamayotgan bo'lsa va bu 0 dan katta bo'lsa — jarayonlar qolib ketgan, qayta ishga tushiring)</i>"))
     out.append("")
 
     # 2) Dasturlar
