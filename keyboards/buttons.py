@@ -1,3 +1,5 @@
+import re
+
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
 
 from locales.texts import t, TEXTS
@@ -37,7 +39,10 @@ def search_results_kb(results: list) -> InlineKeyboardMarkup:
         dur = int(r.get("duration") or 0)
         title = (r.get("title") or "?")
         title = title[:35] + "..." if len(title) > 35 else title
-        rows.append([InlineKeyboardButton(text=f"{i + 1}. {title} ({dur // 60}:{dur % 60:02d})", callback_data=f"pick_{i}")])
+        # Tugma ma'lumotida video ID bor — xotira (server qayta ishga tushganda yo'qoladi) kerak emas
+        rid = str(r.get("id") or "")
+        cb = f"pick_{rid}" if re.fullmatch(r"[\w-]{11}", rid) else f"pick_{i}"
+        rows.append([InlineKeyboardButton(text=f"{i + 1}. {title} ({dur // 60}:{dur % 60:02d})", callback_data=cb)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -68,6 +73,7 @@ def admin_menu_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="📊 Statistika (userlar)", callback_data="adm_stats")],
         [InlineKeyboardButton(text="📢 Xabar yuborish (reklama)", callback_data="adm_bcast")],
         [InlineKeyboardButton(text="🩺 Diagnostika (sekinlik/xatolar)", callback_data="adm_diag")],
+        [InlineKeyboardButton(text="🎞 Kutish stikeri / GIF", callback_data="adm_wmedia")],
         [InlineKeyboardButton(text="🔄 Kutubxonalarni yangilash", callback_data="adm_update")],
     ])
 
@@ -82,6 +88,13 @@ def admin_bcast_confirm_kb(total: int) -> InlineKeyboardMarkup:
 def admin_bcast_stop_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⛔ To'xtatish", callback_data="bc_stop")],
+    ])
+
+
+def admin_wmedia_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🗑 Hammasini o'chirish", callback_data="wm_clear")],
+        [InlineKeyboardButton(text="🔙 Orqaga", callback_data="adm_back")],
     ])
 
 

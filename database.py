@@ -81,6 +81,30 @@ class SentFile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class Job(Base):
+    """Davom etayotgan og'ir ish (audio/video yuklash). Server qayta ishga tushsa, yarim qolgan ish shu yerdan tiklanadi."""
+    __tablename__ = "jobs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    lang: Mapped[str] = mapped_column(String(5), default="uz")
+    kind: Mapped[str] = mapped_column(String(10))                      # audio / video
+    url: Mapped[str] = mapped_column(String(1000))
+    status: Mapped[str] = mapped_column(String(12), default="running", index=True)   # running / done / failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    heartbeat: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)    # ish tirikligi belgisi (har ~20 s)
+
+
+class WaitMedia(Base):
+    """Kutish paytida ko'rsatiladigan stiker/GIF (admin qo'shadi)."""
+    __tablename__ = "wait_media"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(10))                      # sticker / animation
+    file_id: Mapped[str] = mapped_column(String(400))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

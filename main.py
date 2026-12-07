@@ -14,7 +14,7 @@ from aiogram.methods import AnswerCallbackQuery
 
 from config import BOT_TOKEN, PORT, ADMIN_IDS, DATABASE_URL, IS_SQLITE
 from database import init_db
-from handlers import user, admin
+from handlers import user, admin, errors
 from middlewares.throttling import ThrottlingMiddleware, CallbackThrottlingMiddleware
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -142,6 +142,7 @@ async def main():
     dp.callback_query.middleware(CallbackThrottlingMiddleware())
     dp.include_router(admin.router)
     dp.include_router(user.router)
+    dp.errors.register(errors.on_error)       # kutilmagan xatoda bot jim qolmasin
 
     try:
         await init_db()
@@ -149,6 +150,9 @@ async def main():
         print(_db_error_message(e), file=sys.stderr, flush=True)
         raise SystemExit(1)
     logger.info("✅ Baza ulandi (%s)", "SQLite: voxlink.db" if IS_SQLITE else "PostgreSQL")
+
+    # Yetim (server qayta ishga tushganda yarim qolgan) yuklashlarni topib, avtomatik davom ettiradi
+    asyncio.create_task(user.job_reaper_loop(bot))
 
     from utils.memstore import tmp_dir_setup, memory_cleanup_loop
     tmp = tmp_dir_setup()

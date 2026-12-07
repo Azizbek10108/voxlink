@@ -2,6 +2,7 @@ import asyncio
 import html
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -13,13 +14,13 @@ from aiogram.enums import ChatAction
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery, FSInputFile
-from sqlalchemy import select, func, and_
+from aiogram.types import Message, CallbackQuery, FSInputFile, LinkPreviewOptions
+from sqlalchemy import select, func, and_, update
 
 from config import (
     ADMIN_IDS, HOURLY_LIMIT, MAX_AUDIO_MINUTES, MAX_VIDEO_MINUTES, TG_FILE_LIMIT_MB, REQUIRED_CHANNEL, CHANNEL_NAME,
 )
-from database import async_session, User, SearchLog
+from database import async_session, User, SearchLog, Job
 from keyboards.buttons import (
     user_main_menu, language_kb, search_results_kb, link_actions_kb, recognized_actions_kb, subscribe_kb,
     BTN_RECOGNIZE_TEXTS, BTN_LYRICS_TEXTS, BTN_LANGUAGE_TEXTS,
@@ -33,6 +34,7 @@ from utils.downloader import (
 from utils.filecache import cache_key, get_cached, put_cached, drop_cached
 from utils.lyrics import get_lyrics, find_song_by_lyrics
 from utils.memstore import TTLStore
+from utils.wait import Wait, Target
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -158,8 +160,12 @@ def _rm_tmp(path: str):
         pass
 
 
-async def _begin_job(message: Message, uid: int, lang: str) -> bool:
-    """Og'ir ish boshlashdan oldin tekshiruvlar: limit va band emasligi. True — boshlash mumkin."""
+async def _begin_job(message, uid: int, lang: str, force: bool = False) -> bool:
+    """Og'ir ish boshlashdan oldin tekshiruvlar: limit va band emasligi. True — boshlash mumkin.
+    force=True — server qayta ishga tushgandan keyin ishni TIKLASH: foydalanuvchini qayta tekshirmaymiz."""
+    if force:
+        _busy.add(uid)
+        return True
     if uid in _busy:
         await message.answer(t(lang, "busy"))
         return False
@@ -172,49 +178,214 @@ async def _begin_job(message: Message, uid: int, lang: str) -> bool:
     return True
 
 
+# ==================== TIKLASH: tugma ma'lumotlari xabarning o'zidan ====================
+# Ma'lumotlar xotirada (store) saqlanadi — server qayta ishga tushsa yoki 30 daqiqa o'tsa yo'qoladi.
+# Shuning uchun tugma bosilganda ma'lumot avval XABARNING O'ZIDAN tiklanadi (havola, aniqlangan qo'shiq, video ID).
+
+def _url_from_message(message) -> str:
+    """Xabardagi yashirin havolani (text_link) qaytaradi — havola ma'lumoti xabarining sarlavhasida saqlanadi."""
+    for ents in (getattr(message, "entities", None), getattr(message, "caption_entities", None)):
+        for e in ents or []:
+            if e.type == "text_link" and e.url:
+                return e.url
+    return ""
+
+
+def _rec_from_message(message) -> dict:
+    """Aniqlangan qo'shiq xabaridan ('🎵 nomi' va '👤 ijrochi' qatorlari) nom va ijrochini tiklaydi."""
+    text = getattr(message, "caption", None) or getattr(message, "text", None) or ""
+    title = artist = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("🎵") and not title:
+            title = line[1:].strip()
+        elif line.startswith("👤") and not artist:
+            artist = line[1:].strip()
+    return {"title": title, "artist": artist} if title and artist else {}
+
+
+_YT_ID = re.compile(r"^[\w-]{11}$")
+
+
+async def _resolve_pick_from_markup(callback) -> dict:
+    """Eski (indeksli) tugma va xotira bo'sh bo'lsa: tugma matnidan ('1. Nomi (3:45)') qo'shiq nomini olib, qayta qidiradi."""
+    try:
+        for row in callback.message.reply_markup.inline_keyboard:
+            for b in row:
+                if b.callback_data == callback.data:
+                    q = re.sub(r"^\d+\.\s*", "", b.text)
+                    q = re.sub(r"\s*\(\d+:\d{2}\)$", "", q).rstrip(".").strip()
+                    if q:
+                        res = await search_media(q, limit=1)
+                        return res[0] if res else {}
+    except Exception as e:  # noqa: BLE001
+        logger.warning("tugmadan tiklash xatosi: %s", e)
+    return {}
+
+
+# ==================== ISHLAR HISOBI (server qayta ishga tushsa ham so'rov yo'qolmasin) ====================
+# Har bir yuklash bazaga yoziladi va har ~20 soniyada "tirikman" belgisi yangilanadi. Server o'lsa belgi to'xtaydi —
+# keyingi ishga tushgan nusxa shu "yetim" ishni topib, foydalanuvchiga xabar berib, AVTOMATIK davom ettiradi.
+
+JOB_HEARTBEAT_S = 20      # tirik ish belgisi oralig'i
+JOB_STALE_S = 90          # shuncha vaqt belgi yo'q bo'lsa — ish yetim (server o'lgan)
+JOB_MAX_AGE_MIN = 30      # bundan eski ishlar tiklanmaydi
+JOB_MAX_ATTEMPTS = 2      # eng ko'pi bilan necha marta tiklanadi
+_last_cleanup = {"t": 0.0}
+
+
+async def _job_create(uid: int, chat_id: int, lang: str, kind: str, url: str):
+    try:
+        async with async_session() as session:
+            job = Job(user_id=uid, chat_id=chat_id, lang=lang, kind=kind, url=url[:1000], status="running")
+            session.add(job)
+            await session.commit()
+            return job.id
+    except Exception as e:  # noqa: BLE001
+        logger.warning("job yozilmadi: %s", e)
+        return None
+
+
+async def _job_heartbeat(job_id: int):
+    try:
+        while True:
+            await asyncio.sleep(JOB_HEARTBEAT_S)
+            async with async_session() as session:
+                await session.execute(update(Job).where(Job.id == job_id).values(heartbeat=datetime.utcnow()))
+                await session.commit()
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:  # noqa: BLE001
+        logger.warning("job heartbeat xatosi: %s", e)
+
+
+async def _job_finish(job_id, status: str):
+    if job_id is None:
+        return
+    try:
+        async with async_session() as session:
+            await session.execute(update(Job).where(Job.id == job_id).values(status=status, heartbeat=datetime.utcnow()))
+            await session.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("job yopilmadi: %s", e)
+
+
+async def _run_recovered(bot, job):
+    target = Target(bot, job.chat_id)
+    fn = deliver_video if job.kind == "video" else deliver_audio
+    await fn(target, job.user_id, job.lang, job.url, 0, None, job_id=job.id, force=True)
+
+
+async def _reap_once(bot):
+    """Yetim (tirik belgisi to'xtagan) ishlarni topib, tiklaydi yoki — juda eski bo'lsa — foydalanuvchiga xabar beradi."""
+    now = datetime.utcnow()
+    stale_before = now - timedelta(seconds=JOB_STALE_S)
+    oldest = now - timedelta(minutes=JOB_MAX_AGE_MIN)
+    async with async_session() as session:
+        jobs = (await session.execute(
+            select(Job).where(Job.status == "running", Job.heartbeat < stale_before)
+        )).scalars().all()
+    for job in jobs:
+        if job.created_at < oldest or job.attempts >= JOB_MAX_ATTEMPTS:
+            await _job_finish(job.id, "failed")
+            try:
+                await bot.send_message(job.chat_id, t(job.lang, "job_lost"))
+            except Exception:
+                pass
+            continue
+        async with async_session() as session:       # "men oldim" — boshqa nusxa bir xil ishni ikki marta bajarmasligi uchun
+            res = await session.execute(
+                update(Job).where(Job.id == job.id, Job.status == "running", Job.heartbeat < stale_before)
+                .values(attempts=Job.attempts + 1, heartbeat=now)
+            )
+            await session.commit()
+        if (res.rowcount or 0) != 1:
+            continue
+        try:
+            await bot.send_message(job.chat_id, t(job.lang, "job_resumed"))
+        except Exception:
+            pass
+        task = asyncio.create_task(_run_recovered(bot, job))
+        _bg_tasks.add(task)
+        task.add_done_callback(_bg_tasks.discard)
+    # baza to'lib ketmasligi uchun: 2 kundan eski tugagan yozuvlar o'chiriladi (6 soatda bir marta)
+    if time.monotonic() - _last_cleanup["t"] > 6 * 3600:
+        _last_cleanup["t"] = time.monotonic()
+        try:
+            from sqlalchemy import delete
+            async with async_session() as session:
+                await session.execute(delete(Job).where(Job.status != "running", Job.created_at < now - timedelta(days=2)))
+                await session.commit()
+        except Exception:
+            pass
+
+
+async def job_reaper_loop(bot, interval: float = 30):
+    """main.py ishga tushiradi: har 30 soniyada yetim ishlarni tekshiradi."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await _reap_once(bot)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("reaper xatosi: %s", e)
+
+
 # ==================== AUDIO YUBORISH (yuklab olish) ====================
 
-async def deliver_audio(message: Message, uid: int, lang: str, url: str, duration: int = 0, info_json: str = None):
-    """Linkdan MP3 yuklab, foydalanuvchiga yuboradi (keshdan bo'lsa — qayta yuklamaydi)."""
+async def deliver_audio(message, uid: int, lang: str, url: str, duration: int = 0, info_json: str = None,
+                        job_id: int = None, force: bool = False):
+    """Linkdan MP3/M4A yuklab, foydalanuvchiga yuboradi (keshdan bo'lsa — qayta yuklamaydi). `message` — Message yoki Target."""
     if duration and duration > MAX_AUDIO_MINUTES * 60:
         await message.answer(t(lang, "too_long", max=MAX_AUDIO_MINUTES))
         return
-    if not await _begin_job(message, uid, lang):
+    if not await _begin_job(message, uid, lang, force=force):
         return
-    progress = None
+    job_id = job_id or await _job_create(uid, message.chat.id, lang, "audio", url)
+    hb = asyncio.create_task(_job_heartbeat(job_id)) if job_id else None
     file_path = None
+    ok = False
+    interrupted = False
     try:
-        await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_DOCUMENT)
-        progress = await message.answer(t(lang, "downloading_audio", fmt=AUDIO_FORMAT.upper()))
-        ck = cache_key("a", AUDIO_FORMAT, url)
-        cached = await get_cached(ck)
-        if cached:
-            try:
-                await message.answer_audio(cached[0])
-                await log_action(uid, url, "download")
-                return
-            except Exception:
-                await drop_cached(ck)  # file_id eskirgan — qaytadan yuklaymiz
+        async with Wait(message, t(lang, "downloading_audio", fmt=AUDIO_FORMAT.upper()), ChatAction.UPLOAD_DOCUMENT) as w:
+            ck = cache_key("a", AUDIO_FORMAT, url)
+            cached = await get_cached(ck)
+            if cached:
+                try:
+                    await message.answer_audio(cached[0])
+                    await log_action(uid, url, "download")
+                    ok = True
+                    return
+                except Exception:
+                    await drop_cached(ck)  # file_id eskirgan — qaytadan yuklaymiz
 
-        async with timed("MP3 yuklash+konvertatsiya", uid):
-            file_path, title = await download_audio(url, AUDIO_FORMAT, info_json=info_json)
-        if not file_path:
-            await message.answer(t(lang, "ffmpeg_missing") if _is_ffmpeg_error(title) else f"❌ {title}")
-            return
-        if os.path.getsize(file_path) > TG_FILE_LIMIT_MB * 1024 * 1024:
-            await message.answer(t(lang, "too_big"))
-            return
-        title = _clean_title(title)
-        try:
-            async with timed("Telegram'ga yuborish (audio)", uid):
-                sent = await message.answer_audio(FSInputFile(file_path), title=title)
-        except Exception as e:
-            logger.warning("audio yuborilmadi: %s", e)
-            await message.answer(t(lang, "err_send_failed"))
-            return
-        if sent and sent.audio:
-            await put_cached(ck, sent.audio.file_id, title)
-        await log_action(uid, url, "download")
+            async with timed("MP3 yuklash+konvertatsiya", uid):
+                file_path, title = await download_audio(url, AUDIO_FORMAT, info_json=info_json,
+                                                        max_duration=MAX_AUDIO_MINUTES * 60)
+            if not file_path:
+                if title == "TOO_LONG":
+                    await message.answer(t(lang, "too_long", max=MAX_AUDIO_MINUTES))
+                else:
+                    await message.answer(t(lang, "ffmpeg_missing") if _is_ffmpeg_error(title) else f"❌ {title}")
+                return
+            if os.path.getsize(file_path) > TG_FILE_LIMIT_MB * 1024 * 1024:
+                await message.answer(t(lang, "too_big"))
+                return
+            title = _clean_title(title)
+            w.set(t(lang, "uploading"), ChatAction.UPLOAD_DOCUMENT)
+            try:
+                async with timed("Telegram'ga yuborish (audio)", uid):
+                    sent = await message.answer_audio(FSInputFile(file_path), title=title)
+            except Exception as e:
+                logger.warning("audio yuborilmadi: %s", e)
+                await message.answer(t(lang, "err_send_failed"))
+                return
+            if sent and sent.audio:
+                await put_cached(ck, sent.audio.file_id, title)
+            await log_action(uid, url, "download")
+            ok = True
+    except asyncio.CancelledError:
+        interrupted = True      # server to'xtayapti — ish "running" holatida qoladi va keyin avtomatik tiklanadi
+        raise
     except Exception as e:
         logger.exception("deliver_audio xatosi")
         await message.answer(t(lang, "err_generic_e", e=str(e)[:200]))
@@ -222,61 +393,72 @@ async def deliver_audio(message: Message, uid: int, lang: str, url: str, duratio
         _busy.discard(uid)
         if file_path:
             _rm_tmp(file_path)
-        if progress:
-            try:
-                await progress.delete()
-            except Exception:
-                pass
+        if hb:
+            hb.cancel()
+        if not interrupted:
+            await _job_finish(job_id, "done" if ok else "failed")
 
 
-# ==================== YENGIL VIDEO (480p gacha, 50 MB gacha) ====================
+# ==================== YENGIL VIDEO (VIDEO_MAX_HEIGHT gacha, 50 MB gacha) ====================
 
-async def deliver_video(message: Message, uid: int, lang: str, url: str, duration: int = 0, info_json: str = None):
-    """Linkdan yengil video (480p gacha, ~49 MB gacha, qayta kodlashsiz) yuklab yuboradi."""
+async def deliver_video(message, uid: int, lang: str, url: str, duration: int = 0, info_json: str = None,
+                        job_id: int = None, force: bool = False):
+    """Linkdan yengil video (qayta kodlashsiz, ~49 MB gacha) yuklab yuboradi. `message` — Message yoki Target."""
     if duration and duration > MAX_VIDEO_MINUTES * 60:
         await message.answer(t(lang, "video_too_long", max=MAX_VIDEO_MINUTES))
         return
-    if not await _begin_job(message, uid, lang):
+    if not await _begin_job(message, uid, lang, force=force):
         return
-    progress = None
+    job_id = job_id or await _job_create(uid, message.chat.id, lang, "video", url)
+    hb = asyncio.create_task(_job_heartbeat(job_id)) if job_id else None
     file_path = None
+    ok = False
+    interrupted = False
     try:
-        await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
-        progress = await message.answer(t(lang, "downloading_video"))
-        ck = cache_key("v", "lite", url)
-        cached = await get_cached(ck)
-        if cached:
-            try:
-                await message.answer_video(cached[0], supports_streaming=True)
-                await log_action(uid, url, "video")
-                return
-            except Exception:
-                await drop_cached(ck)
+        async with Wait(message, t(lang, "downloading_video"), ChatAction.UPLOAD_VIDEO) as w:
+            ck = cache_key("v", "lite", url)
+            cached = await get_cached(ck)
+            if cached:
+                try:
+                    await message.answer_video(cached[0], supports_streaming=True)
+                    await log_action(uid, url, "video")
+                    ok = True
+                    return
+                except Exception:
+                    await drop_cached(ck)
 
-        async with timed("video yuklash", uid):
-            file_path, title = await download_video_light(url, TG_FILE_LIMIT_MB, info_json=info_json)
-        if not file_path:
-            if title == "TOO_BIG":
+            async with timed("video yuklash", uid):
+                file_path, title = await download_video_light(url, TG_FILE_LIMIT_MB, info_json=info_json,
+                                                              max_duration=MAX_VIDEO_MINUTES * 60)
+            if not file_path:
+                if title == "TOO_BIG":
+                    await message.answer(t(lang, "too_big"))
+                elif title == "TOO_LONG":
+                    await message.answer(t(lang, "video_too_long", max=MAX_VIDEO_MINUTES))
+                elif _is_ffmpeg_error(title):
+                    await message.answer(t(lang, "ffmpeg_missing"))
+                else:
+                    await message.answer(f"❌ {title}")
+                return
+            if os.path.getsize(file_path) > TG_FILE_LIMIT_MB * 1024 * 1024:
                 await message.answer(t(lang, "too_big"))
-            elif _is_ffmpeg_error(title):
-                await message.answer(t(lang, "ffmpeg_missing"))
-            else:
-                await message.answer(f"❌ {title}")
-            return
-        if os.path.getsize(file_path) > TG_FILE_LIMIT_MB * 1024 * 1024:
-            await message.answer(t(lang, "too_big"))
-            return
-        title = _clean_title(title)
-        try:
-            async with timed("Telegram'ga yuborish (video)", uid):
-                sent = await message.answer_video(FSInputFile(file_path), caption=title[:200], supports_streaming=True)
-        except Exception as e:
-            logger.warning("video yuborilmadi: %s", e)
-            await message.answer(t(lang, "err_send_failed"))
-            return
-        if sent and sent.video:
-            await put_cached(ck, sent.video.file_id, title)
-        await log_action(uid, url, "video")
+                return
+            title = _clean_title(title)
+            w.set(t(lang, "uploading"), ChatAction.UPLOAD_VIDEO)
+            try:
+                async with timed("Telegram'ga yuborish (video)", uid):
+                    sent = await message.answer_video(FSInputFile(file_path), caption=title[:200], supports_streaming=True)
+            except Exception as e:
+                logger.warning("video yuborilmadi: %s", e)
+                await message.answer(t(lang, "err_send_failed"))
+                return
+            if sent and sent.video:
+                await put_cached(ck, sent.video.file_id, title)
+            await log_action(uid, url, "video")
+            ok = True
+    except asyncio.CancelledError:
+        interrupted = True
+        raise
     except Exception as e:
         logger.exception("deliver_video xatosi")
         await message.answer(t(lang, "err_generic_e", e=str(e)[:200]))
@@ -284,11 +466,10 @@ async def deliver_video(message: Message, uid: int, lang: str, url: str, duratio
         _busy.discard(uid)
         if file_path:
             _rm_tmp(file_path)
-        if progress:
-            try:
-                await progress.delete()
-            except Exception:
-                pass
+        if hb:
+            hb.cancel()
+        if not interrupted:
+            await _job_finish(job_id, "done" if ok else "failed")
 
 
 # ==================== MUSIQA ANIQLASH ====================
@@ -401,21 +582,17 @@ async def lyrics_query(message: Message, state: FSMContext):
     if await over_limit(message.from_user.id):
         await message.answer(t(lang, "rate_limit", limit=HOURLY_LIMIT))
         return
-    msg = await message.answer(t(lang, "lyrics_loading"))
-    # 4+ so'z — qo'shiq matnidan parcha deb olinadi (asl qo'shiqni topadi), aks holda nom sifatida qidiriladi
-    if len(query.split()) >= 4:
-        data = await find_song_by_lyrics(query)
-        if not (data and data.get("found") and data.get("lyrics")):
-            data = await get_lyrics(query)
-    else:
-        data = await get_lyrics(query)
-        if not (data and data.get("found")):
+    async with Wait(message, t(lang, "lyrics_loading"), ChatAction.TYPING):
+        # 4+ so'z — qo'shiq matnidan parcha deb olinadi (asl qo'shiqni topadi), aks holda nom sifatida qidiriladi
+        if len(query.split()) >= 4:
             data = await find_song_by_lyrics(query)
+            if not (data and data.get("found") and data.get("lyrics")):
+                data = await get_lyrics(query)
+        else:
+            data = await get_lyrics(query)
+            if not (data and data.get("found")):
+                data = await find_song_by_lyrics(query)
     await log_action(message.from_user.id, query, "lyrics")
-    try:
-        await msg.delete()
-    except Exception:
-        pass
     await send_lyrics(message, lang, data or {})
 
 
@@ -423,12 +600,13 @@ async def lyrics_query(message: Message, state: FSMContext):
 async def recognized_lyrics(callback: CallbackQuery):
     await callback.answer()
     lang = await get_lang(callback.from_user)
-    rec = store.get(f"{callback.from_user.id}:rec")
+    rec = _rec_from_message(callback.message) or store.get(f"{callback.from_user.id}:rec")
     if not rec:
         await callback.message.answer(t(lang, "expired"))
         return
-    async with timed("qo'shiq matni", callback.from_user.id):
-        data = await get_lyrics(f"{rec['artist']} {rec['title']}", artist=rec["artist"], title=rec["title"])
+    async with Wait(callback.message, t(lang, "lyrics_loading"), ChatAction.TYPING):
+        async with timed("qo'shiq matni", callback.from_user.id):
+            data = await get_lyrics(f"{rec['artist']} {rec['title']}", artist=rec["artist"], title=rec["title"])
     await send_lyrics(callback.message, lang, data or {})
 
 
@@ -447,15 +625,15 @@ async def media_recognize(message: Message, state: FSMContext):
         return
     if not await _begin_job(message, uid, lang):
         return
-    msg = await message.answer(t(lang, "recognizing"))
     tmpdir = tempfile.mkdtemp()
     try:
-        ext = ".ogg" if message.voice else (os.path.splitext(getattr(media, "file_name", None) or "")[1]
-                                            or (".mp4" if (message.video or message.video_note) else ".mp3"))
-        path = os.path.join(tmpdir, f"in_{media.file_unique_id}{ext}")
-        await message.bot.download(media, destination=path)
-        async with timed("musiqa aniqlash (fayl)", uid):
-            result = await recognize_music(path)
+        async with Wait(message, t(lang, "recognizing"), ChatAction.TYPING):
+            ext = ".ogg" if message.voice else (os.path.splitext(getattr(media, "file_name", None) or "")[1]
+                                                or (".mp4" if (message.video or message.video_note) else ".mp3"))
+            path = os.path.join(tmpdir, f"in_{media.file_unique_id}{ext}")
+            await message.bot.download(media, destination=path)
+            async with timed("musiqa aniqlash (fayl)", uid):
+                result = await recognize_music(path)
         await log_action(uid, "[media]", "recognize")
         if result and result.get("found"):
             await show_recognized(message, uid, lang, result)
@@ -467,10 +645,6 @@ async def media_recognize(message: Message, state: FSMContext):
     finally:
         _busy.discard(uid)
         shutil.rmtree(tmpdir, ignore_errors=True)
-        try:
-            await msg.delete()
-        except Exception:
-            pass
 
 
 # ==================== LINK YOKI QO'SHIQ NOMI ====================
@@ -490,34 +664,28 @@ async def text_handler(message: Message, state: FSMContext):
         if not is_valid_url(url):
             await message.answer(t(lang, "err_invalid_link"))
             return
-        msg = await message.answer(t(lang, "getting_info"))
-        async with timed("havola ma'lumoti (yt-dlp)", uid):
-            info = await get_video_info(url)
-        try:
-            await msg.delete()
-        except Exception:
-            pass
+        async with Wait(message, t(lang, "getting_info"), ChatAction.TYPING):
+            async with timed("havola ma'lumoti (yt-dlp)", uid):
+                info = await get_video_info(url)
         if info.get("error") or not info.get("title"):
             await message.answer(t(lang, "err_info_not_received", err=info.get("error", "?")))
             return
         store[f"{uid}:link"] = url
         store[f"{uid}:info"] = info
         dur = int(info.get("duration") or 0)
+        # Havola sarlavhaga YASHIRIN qo'yiladi: tugma bosilganda ma'lumot xabarning o'zidan tiklanadi (xotira yo'qolsa ham)
+        title_link = f'<a href="{html.escape(url, quote=True)}">{html.escape(info["title"])}</a>'
         await message.answer(
-            t(lang, "link_info", title=html.escape(info["title"]), dur=f"{dur // 60}:{dur % 60:02d}"),
+            t(lang, "link_info", title=title_link, dur=f"{dur // 60}:{dur % 60:02d}"),
             parse_mode="HTML", reply_markup=link_actions_kb(lang),
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
         return
 
     # Oddiy matn — qo'shiq nomi bo'yicha qidirish
-    await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-    msg = await message.answer(t(lang, "searching"))
-    async with timed("qidiruv (yt-dlp)", uid):
-        results = await search_media(text, limit=5)
-    try:
-        await msg.delete()
-    except Exception:
-        pass
+    async with Wait(message, t(lang, "searching"), ChatAction.TYPING):
+        async with timed("qidiruv (yt-dlp)", uid):
+            results = await search_media(text, limit=5)
     if not results:
         await message.answer(t(lang, "not_found"))
         return
@@ -526,15 +694,32 @@ async def text_handler(message: Message, state: FSMContext):
     await message.answer(t(lang, "results_all"), parse_mode="HTML", reply_markup=search_results_kb(results))
 
 
+def _link_and_info(callback, uid: int) -> tuple:
+    """(havola, ma'lumot). Havola avval XABARDAN olinadi (aniq shu xabarniki), topilmasa — xotiradan."""
+    stored = store.get(f"{uid}:link")
+    url = _url_from_message(callback.message) or stored or ""
+    info = (store.get(f"{uid}:info") or {}) if (url and url == stored) else {}
+    return url, info
+
+
 @router.callback_query(F.data.startswith("pick_"))
 async def pick_result(callback: CallbackQuery):
     await callback.answer()
     uid = callback.from_user.id
     lang = await get_lang(callback.from_user)
-    results = store.get(f"{uid}:results")
-    try:
-        r = results[int(callback.data.split("_", 1)[1])]
-    except Exception:
+    payload = callback.data.split("_", 1)[1]
+    results = store.get(f"{uid}:results") or []
+    r = None
+    if payload.isdigit():                                   # eski ko'rinish: indeks
+        if int(payload) < len(results):
+            r = results[int(payload)]
+    else:                                                   # yangi ko'rinish: YouTube video ID — xotira shart emas
+        r = next((x for x in results if x.get("id") == payload), None)
+        if not r and _YT_ID.match(payload):
+            r = {"url": f"https://www.youtube.com/watch?v={payload}", "duration": 0}
+    if not r:
+        r = await _resolve_pick_from_markup(callback)       # oxirgi chora: tugma matnidan qayta qidirish
+    if not r:
         await callback.message.answer(t(lang, "expired"))
         return
     await deliver_audio(callback.message, uid, lang, r["url"], int(r.get("duration") or 0))
@@ -545,11 +730,10 @@ async def link_download(callback: CallbackQuery):
     await callback.answer()
     uid = callback.from_user.id
     lang = await get_lang(callback.from_user)
-    url = store.get(f"{uid}:link")
+    url, info = _link_and_info(callback, uid)
     if not url:
         await callback.message.answer(t(lang, "expired"))
         return
-    info = store.get(f"{uid}:info") or {}
     await deliver_audio(callback.message, uid, lang, url, int(info.get("duration") or 0), info.get("_json"))
 
 
@@ -558,11 +742,10 @@ async def link_video(callback: CallbackQuery):
     await callback.answer()
     uid = callback.from_user.id
     lang = await get_lang(callback.from_user)
-    url = store.get(f"{uid}:link")
+    url, info = _link_and_info(callback, uid)
     if not url:
         await callback.message.answer(t(lang, "expired"))
         return
-    info = store.get(f"{uid}:info") or {}
     await deliver_video(callback.message, uid, lang, url, int(info.get("duration") or 0), info.get("_json"))
 
 
@@ -571,21 +754,21 @@ async def link_recognize(callback: CallbackQuery):
     await callback.answer()
     uid = callback.from_user.id
     lang = await get_lang(callback.from_user)
-    url = store.get(f"{uid}:link")
+    url, _info = _link_and_info(callback, uid)
     if not url:
         await callback.message.answer(t(lang, "expired"))
         return
     if not await _begin_job(callback.message, uid, lang):
         return
-    msg = await callback.message.answer(t(lang, "recognizing"))
     file_path = None
     try:
-        file_path, err = await download_audio_snippet(url, seconds=60)
-        if not file_path:
-            await callback.message.answer(t(lang, "ffmpeg_missing") if _is_ffmpeg_error(err) else f"❌ {err}")
-            return
-        async with timed("musiqa aniqlash (havola)", uid):
-            result = await recognize_music(file_path)
+        async with Wait(callback.message, t(lang, "recognizing"), ChatAction.TYPING):
+            file_path, err = await download_audio_snippet(url, seconds=60)
+            if not file_path:
+                await callback.message.answer(t(lang, "ffmpeg_missing") if _is_ffmpeg_error(err) else f"❌ {err}")
+                return
+            async with timed("musiqa aniqlash (havola)", uid):
+                result = await recognize_music(file_path)
         await log_action(uid, url, "recognize")
         if result and result.get("found"):
             await show_recognized(callback.message, uid, lang, result)
@@ -598,10 +781,6 @@ async def link_recognize(callback: CallbackQuery):
         _busy.discard(uid)
         if file_path:
             _rm_tmp(file_path)
-        try:
-            await msg.delete()
-        except Exception:
-            pass
 
 
 @router.callback_query(F.data == "rec_dl")
@@ -610,12 +789,13 @@ async def recognized_download(callback: CallbackQuery):
     await callback.answer()
     uid = callback.from_user.id
     lang = await get_lang(callback.from_user)
-    rec = store.get(f"{uid}:rec")
+    rec = _rec_from_message(callback.message) or store.get(f"{uid}:rec")
     if not rec:
         await callback.message.answer(t(lang, "expired"))
         return
     query = f"{rec['artist']} {rec['title']}"
-    results = await search_media(query, limit=5)
+    async with Wait(callback.message, t(lang, "searching"), ChatAction.TYPING):
+        results = await search_media(query, limit=5)
     best = pick_best_result(query, results)
     if not best:
         await callback.message.answer(t(lang, "not_found"))

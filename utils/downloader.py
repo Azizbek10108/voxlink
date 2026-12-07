@@ -480,7 +480,7 @@ async def download_audio_snippet(url: str, seconds: int = 60) -> tuple:
 
 
 @auto_heal
-async def download_audio(url: str, fmt: str = "mp3", info_json: str = None) -> tuple:
+async def download_audio(url: str, fmt: str = "mp3", info_json: str = None, max_duration: int = None) -> tuple:
     try:
         async with _download_semaphore:
             tmpdir = tempfile.mkdtemp()
@@ -493,6 +493,8 @@ async def download_audio(url: str, fmt: str = "mp3", info_json: str = None) -> t
                 *YTDLP, "--no-progress", "-x",
                 # m4a tanlansa: tayyor AAC (m4a) oqim olinadi va QAYTA KODLANMAYDI — mp3 ga o'tkazishdan ancha yengil
                 *(["-f", "ba[ext=m4a]/ba"] if fmt == "m4a" else []),
+                # davomiylik chegarasi: ma'lumot oldindan olinmagan bo'lsa ham juda uzun audio yuklanmaydi (davomiylik noma'lum bo'lsa o'tkaziladi)
+                *(["--match-filter", f"duration<=?{int(max_duration)}"] if max_duration else []),
                 "--audio-format", fmt,
                 "--audio-quality", AUDIO_QUALITY,
                 "--output", output_template,
@@ -524,6 +526,8 @@ async def download_audio(url: str, fmt: str = "mp3", info_json: str = None) -> t
                     if files:
                         file_path = os.path.join(tmpdir, files[0])
                         return file_path, os.path.splitext(files[0])[0]
+                    if "does not pass filter" in (stdout + stderr).decode(errors="ignore"):
+                        return None, "TOO_LONG"
                 err_text = stderr.decode(errors="ignore").strip().splitlines()
                 last_err = err_text[-1] if err_text else "noma'lum xato"
                 if use_json:
@@ -543,7 +547,7 @@ async def download_audio(url: str, fmt: str = "mp3", info_json: str = None) -> t
         return None, f"Xatolik: {e}"
 
 
-async def download_video_light(url: str, max_mb: int = 49, info_json: str = None) -> tuple:
+async def download_video_light(url: str, max_mb: int = 49, info_json: str = None, max_duration: int = None) -> tuple:
     """
     YENGIL video: resurs kam sarflaydi.
       • eng ko'pi 480p va ~49 MB (Telegram bot chegarasi) — katta fayl umuman yuklanmaydi (--max-filesize)
@@ -567,6 +571,7 @@ async def download_video_light(url: str, max_mb: int = 49, info_json: str = None
             base_cmd = [
                 *YTDLP, "--no-progress",
                 "-f", fmt,
+                *(["--match-filter", f"duration<=?{int(max_duration)}"] if max_duration else []),
                 "--merge-output-format", "mp4",
                 "--max-filesize", f"{m}M",
                 "--output", os.path.join(tmpdir, "%(title)s.%(ext)s"),
@@ -585,6 +590,8 @@ async def download_video_light(url: str, max_mb: int = 49, info_json: str = None
                 out_all = (stdout.decode(errors="ignore") + "\n" + stderr.decode(errors="ignore"))
                 if "larger than max-filesize" in out_all:
                     return None, "TOO_BIG"
+                if "does not pass filter" in out_all:
+                    return None, "TOO_LONG"
                 files = [f for f in os.listdir(tmpdir) if not f.endswith((".part", ".ytdl"))]
                 if rc == 0 and files:
                     return os.path.join(tmpdir, files[0]), os.path.splitext(files[0])[0]

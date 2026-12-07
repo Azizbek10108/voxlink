@@ -16,9 +16,10 @@ from sqlalchemy import select, func
 from config import ADMIN_IDS, ADMIN_PASSWORD
 from database import async_session, User, SearchLog
 from keyboards.buttons import (
-    admin_menu_kb, admin_update_kb, admin_back_kb, admin_bcast_confirm_kb, admin_bcast_stop_kb,
+    admin_menu_kb, admin_update_kb, admin_back_kb, admin_bcast_confirm_kb, admin_bcast_stop_kb, admin_wmedia_kb,
 )
 from utils.diag import run_diagnostics
+from utils.wait import add_wait_media, clear_wait_media, get_wait_media, invalidate as wait_invalidate
 from utils.downloader import self_update_ytdlp, get_versions, provider_status
 
 router = Router()
@@ -419,3 +420,62 @@ async def admin_diag(callback: CallbackQuery):
     finally:
         _diag["running"] = False
     await _edit(callback, text_out[:4000], admin_back_kb("adm_diag"))
+
+
+# ==================== KUTISH STIKERI / GIF ====================
+# Og'ir ish uzoq kutilganda (6 soniyadan ko'p) foydalanuvchiga shu stiker yoki GIF ko'rsatiladi, ish tugagach o'chiriladi.
+
+class WaitMediaState(StatesGroup):
+    waiting = State()
+
+
+@router.callback_query(F.data == "adm_wmedia")
+async def wmedia_start(callback: CallbackQuery, state: FSMContext):
+    if not await _guard(callback):
+        return
+    wait_invalidate()
+    n = len(await get_wait_media())
+    await state.set_state(WaitMediaState.waiting)
+    await _edit(
+        callback,
+        "🎞 <b>Kutish stikeri / GIF</b>\n\n"
+        f"Hozir saqlangan: <b>{n}</b> ta.\n\n"
+        "Shu chatga <b>stiker</b> yoki <b>GIF</b> yuboring — u kutish paytida foydalanuvchilarga ko'rsatiladi. "
+        "Bir nechtasini yuborsangiz, tasodifiy biri tanlanadi. "
+        "Stiker/GIF qo'shilmasa, faqat jonli matn ko'rsatkichi chiqadi.\n\n"
+        "Tugatish uchun /cancel yozing.",
+        admin_wmedia_kb(),
+    )
+    await callback.answer()
+
+
+@router.message(WaitMediaState.waiting)
+async def wmedia_receive(message: Message, state: FSMContext):
+    uid = message.from_user.id
+    if not is_admin(uid) or not is_authed(uid):
+        await state.clear()
+        return
+    if (message.text or "").strip().lower() == "/cancel":
+        await state.clear()
+        await message.answer("✅ Tayyor.", reply_markup=admin_menu_kb())
+        return
+    if message.sticker:
+        kind, file_id = "sticker", message.sticker.file_id
+    elif message.animation:
+        kind, file_id = "animation", message.animation.file_id
+    else:
+        await message.answer("⚠️ Faqat stiker yoki GIF yuboring (yoki /cancel).")
+        return
+    total = await add_wait_media(kind, file_id)
+    await message.answer(f"✅ Qo'shildi ({'stiker' if kind == 'sticker' else 'GIF'}). Jami: <b>{total}</b> ta.\n"
+                         "Yana yuborishingiz yoki /cancel yozishingiz mumkin.", parse_mode="HTML")
+
+
+@router.callback_query(F.data == "wm_clear")
+async def wmedia_clear(callback: CallbackQuery, state: FSMContext):
+    if not await _guard(callback):
+        return
+    n = await clear_wait_media()
+    await state.clear()
+    await _edit(callback, f"🗑 O'chirildi: {n} ta.\n\n👨‍💼 <b>Admin panel</b>", admin_menu_kb())
+    await callback.answer()
