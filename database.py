@@ -2,7 +2,7 @@ import os
 import uuid
 from datetime import datetime
 
-from sqlalchemy import String, Integer, BigInteger, DateTime, text, event
+from sqlalchemy import String, Integer, BigInteger, DateTime, Boolean, Text, text, event, inspect
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -94,6 +94,7 @@ class Job(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     heartbeat: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)    # ish tirikligi belgisi (har ~20 s)
+    msg_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)             # foydalanuvchiga ko'rsatilgan progress xabari (tiklashda tozalanadi)
 
 
 class WaitMedia(Base):
@@ -105,9 +106,47 @@ class WaitMedia(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class Complaint(Base):
+    """Foydalanuvchi shikoyatlari (to'liq matni bilan). Adminlarga yuboriladi, javob holati shu yerda."""
+    __tablename__ = "complaints"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    username: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    full_name: Mapped[str] = mapped_column(String(200))
+    lang: Mapped[str] = mapped_column(String(5), default="uz")
+    kind: Mapped[str] = mapped_column(String(12), default="text")       # text / photo / video / voice / document ...
+    body: Mapped[str] = mapped_column(Text, default="")                 # to'liq matn yoki izoh
+    status: Mapped[str] = mapped_column(String(10), default="new", index=True)   # new / answered / closed
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    answered_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class Runtime(Base):
+    """Bot "qora qutisi": oxirgi ishlash holati. Server qayta ishga tushganda oldingi nusxa nega to'xtaganini aniqlash uchun."""
+    __tablename__ = "runtime_state"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    boot_id: Mapped[str] = mapped_column(String(40))
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    mem_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mem_peak_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mem_limit_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lag_ms: Mapped[int] = mapped_column(Integer, default=0)             # event loop eng katta kechikishi (qotib qolish belgisi)
+    health_last: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    jobs_active: Mapped[str] = mapped_column(String(300), default="")
+    graceful: Mapped[bool] = mapped_column(Boolean, default=False)      # True — to'xtatish signali (SIGTERM) bilan toza to'xtagan
+    note: Mapped[str] = mapped_column(String(300), default="")
+
+
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Oldingi versiyada yaratilgan 'jobs' jadvaliga yangi ustunni xavfsiz qo'shamiz
+        job_cols = await conn.run_sync(lambda c: {col["name"] for col in inspect(c).get_columns("jobs")})
+        if "msg_id" not in job_cols:
+            await conn.execute(text("ALTER TABLE jobs ADD COLUMN msg_id BIGINT"))
         if IS_SQLITE:
             return
         # Agar bazada ESKI (katta bot) "users" jadvali bo'lsa: u yerdagi endi ishlatilmaydigan

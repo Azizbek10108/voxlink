@@ -14,16 +14,16 @@ from aiogram.enums import ChatAction
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery, FSInputFile, LinkPreviewOptions
+from aiogram.types import Message, CallbackQuery, FSInputFile, LinkPreviewOptions, ReplyParameters
 from sqlalchemy import select, func, and_, update
 
 from config import (
     ADMIN_IDS, HOURLY_LIMIT, MAX_AUDIO_MINUTES, MAX_VIDEO_MINUTES, TG_FILE_LIMIT_MB, REQUIRED_CHANNEL, CHANNEL_NAME,
 )
-from database import async_session, User, SearchLog, Job
+from database import async_session, User, SearchLog, Job, Complaint
 from keyboards.buttons import (
     user_main_menu, language_kb, search_results_kb, link_actions_kb, recognized_actions_kb, subscribe_kb,
-    BTN_RECOGNIZE_TEXTS, BTN_LYRICS_TEXTS, BTN_LANGUAGE_TEXTS,
+    BTN_FIND_TEXTS, BTN_COMPLAINT_TEXTS, BTN_LANGUAGE_TEXTS, complaint_admin_kb,
 )
 from locales.texts import t
 from utils.downloader import (
@@ -231,7 +231,26 @@ JOB_HEARTBEAT_S = 20      # tirik ish belgisi oralig'i
 JOB_STALE_S = 90          # shuncha vaqt belgi yo'q bo'lsa — ish yetim (server o'lgan)
 JOB_MAX_AGE_MIN = 30      # bundan eski ishlar tiklanmaydi
 JOB_MAX_ATTEMPTS = 2      # eng ko'pi bilan necha marta tiklanadi
-_last_cleanup = {"t": 0.0}
+_last_cleanup = {"t": None}   # None — hali tozalanmagan
+# Shu jarayonning O'ZIDA hozir bajarilayotgan ishlar. Reaper ularni "yetim" deb adashmasligi kerak
+# (aks holda baza yozuvi kechiksa, tirik ish ikki marta boshlanib ketardi).
+_active_jobs: dict = {}      # {job_id: "audio:https://..."}
+
+
+def active_jobs_summary() -> list:
+    return list(_active_jobs.values())
+
+
+async def _job_set_msg(job_id, message_id) -> None:
+    """Foydalanuvchiga ko'rsatilgan progress xabarining ID'sini saqlaydi — tiklashda eskirgan xabar tozalanadi."""
+    if job_id is None or not message_id:
+        return
+    try:
+        async with async_session() as session:
+            await session.execute(update(Job).where(Job.id == job_id).values(msg_id=message_id))
+            await session.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("job msg_id yozilmadi: %s", e)
 
 
 async def _job_create(uid: int, chat_id: int, lang: str, kind: str, url: str):
@@ -286,6 +305,13 @@ async def _reap_once(bot):
             select(Job).where(Job.status == "running", Job.heartbeat < stale_before)
         )).scalars().all()
     for job in jobs:
+        if job.id in _active_jobs:        # bu ish SHU jarayonda hozir bajarilyapti (faqat baza yozuvi kechikkan) — tegilmaydi
+            continue
+        if job.msg_id:                    # o'lgan nusxadan qolgan "yuklanmoqda... 12 s" xabarini tozalaymiz
+            try:
+                await bot.delete_message(job.chat_id, job.msg_id)
+            except Exception:
+                pass
         if job.created_at < oldest or job.attempts >= JOB_MAX_ATTEMPTS:
             await _job_finish(job.id, "failed")
             try:
@@ -309,7 +335,7 @@ async def _reap_once(bot):
         _bg_tasks.add(task)
         task.add_done_callback(_bg_tasks.discard)
     # baza to'lib ketmasligi uchun: 2 kundan eski tugagan yozuvlar o'chiriladi (6 soatda bir marta)
-    if time.monotonic() - _last_cleanup["t"] > 6 * 3600:
+    if _last_cleanup["t"] is None or time.monotonic() - _last_cleanup["t"] > 6 * 3600:
         _last_cleanup["t"] = time.monotonic()
         try:
             from sqlalchemy import delete
@@ -341,12 +367,15 @@ async def deliver_audio(message, uid: int, lang: str, url: str, duration: int = 
     if not await _begin_job(message, uid, lang, force=force):
         return
     job_id = job_id or await _job_create(uid, message.chat.id, lang, "audio", url)
+    if job_id:
+        _active_jobs[job_id] = f"audio:{url[:70]}"
     hb = asyncio.create_task(_job_heartbeat(job_id)) if job_id else None
     file_path = None
     ok = False
     interrupted = False
     try:
         async with Wait(message, t(lang, "downloading_audio", fmt=AUDIO_FORMAT.upper()), ChatAction.UPLOAD_DOCUMENT) as w:
+            await _job_set_msg(job_id, w.msg.message_id if w.msg else None)
             ck = cache_key("a", AUDIO_FORMAT, url)
             cached = await get_cached(ck)
             if cached:
@@ -391,6 +420,7 @@ async def deliver_audio(message, uid: int, lang: str, url: str, duration: int = 
         await message.answer(t(lang, "err_generic_e", e=str(e)[:200]))
     finally:
         _busy.discard(uid)
+        _active_jobs.pop(job_id, None)
         if file_path:
             _rm_tmp(file_path)
         if hb:
@@ -410,12 +440,15 @@ async def deliver_video(message, uid: int, lang: str, url: str, duration: int = 
     if not await _begin_job(message, uid, lang, force=force):
         return
     job_id = job_id or await _job_create(uid, message.chat.id, lang, "video", url)
+    if job_id:
+        _active_jobs[job_id] = f"video:{url[:70]}"
     hb = asyncio.create_task(_job_heartbeat(job_id)) if job_id else None
     file_path = None
     ok = False
     interrupted = False
     try:
         async with Wait(message, t(lang, "downloading_video"), ChatAction.UPLOAD_VIDEO) as w:
+            await _job_set_msg(job_id, w.msg.message_id if w.msg else None)
             ck = cache_key("v", "lite", url)
             cached = await get_cached(ck)
             if cached:
@@ -464,6 +497,7 @@ async def deliver_video(message, uid: int, lang: str, url: str, duration: int = 
         await message.answer(t(lang, "err_generic_e", e=str(e)[:200]))
     finally:
         _busy.discard(uid)
+        _active_jobs.pop(job_id, None)
         if file_path:
             _rm_tmp(file_path)
         if hb:
@@ -544,23 +578,101 @@ async def check_sub_callback(callback: CallbackQuery):
         await callback.answer(t(lang, "sub_not_yet"), show_alert=True)
 
 
-@router.message(F.text.in_(BTN_RECOGNIZE_TEXTS))
-async def recognize_menu(message: Message, state: FSMContext):
-    await state.clear()
-    lang = await gate(message)
-    if lang:
-        await message.answer(t(lang, "recognize_prompt"))
-
-
-# ==================== QO'SHIQ MATNI ====================
-
-@router.message(F.text.in_(BTN_LYRICS_TEXTS))
-async def lyrics_menu(message: Message, state: FSMContext):
+@router.message(F.text.in_(BTN_FIND_TEXTS))
+async def find_menu(message: Message, state: FSMContext):
+    """Bitta tugma: musiqa aniqlash VA qo'shiq matni.
+    Audio/ovoz/video yuborilsa — aniqlanadi (holatsiz ishlaydi); matn yozilsa — nom yoki matn parchasi bo'yicha matn qidiriladi."""
     lang = await gate(message)
     if not lang:
         return
     await state.set_state(LyricsState.waiting_query)
-    await message.answer(t(lang, "lyrics_search_prompt"), parse_mode="HTML")
+    await message.answer(t(lang, "find_prompt"), parse_mode="HTML")
+
+
+# ==================== SHIKOYAT ====================
+# Foydalanuvchi yozadi (matn yoki media) -> bazaga saqlanadi -> TO'LIQ barcha adminlarga yuboriladi -> admin javob beradi.
+COMPLAINT_HOURLY_LIMIT = 5
+
+
+class ComplaintState(StatesGroup):
+    waiting = State()
+
+
+def _complaint_kind(m) -> str:
+    for name in ("photo", "video", "video_note", "voice", "audio", "document", "animation", "sticker", "contact", "location"):
+        if getattr(m, name, None):
+            return name
+    return "text"
+
+
+def _complaint_header(c) -> str:
+    name = html.escape(c.full_name or "-")
+    who = f'<a href="tg://user?id={c.user_id}">{name}</a>' + (f" (@{html.escape(c.username)})" if c.username else "")
+    return (f"📝 <b>Yangi shikoyat #{c.id}</b>\n👤 {who}\n"
+            f"🆔 <code>{c.user_id}</code> • 🌐 {c.lang} • 📅 {c.created_at:%Y-%m-%d %H:%M} UTC\n📎 Turi: {c.kind}")
+
+
+async def _send_complaint_to_admins(bot, c, message) -> int:
+    """Shikoyatni BARCHA adminlarga to'liq yuboradi. Matn qisqa bo'lsa — to'g'ridan-to'g'ri xabar ichida;
+    media yoki uzun matn bo'lsa — asl xabar nusxalanadi (hech narsa kesilmaydi) va ma'lumot xabari unga javob sifatida keladi."""
+    inline_text = c.kind == "text" and len(c.body) <= 3000
+    header = _complaint_header(c)
+    sent = 0
+    for admin_id in ADMIN_IDS:
+        try:
+            reply_params = None
+            if not inline_text:
+                copied = await bot.copy_message(admin_id, message.chat.id, message.message_id)
+                reply_params = ReplyParameters(message_id=copied.message_id)
+            text = header + (f"\n\n{html.escape(c.body)}" if inline_text else "\n\n⬆️ Asl xabar yuqorida (to'liq).")
+            await bot.send_message(admin_id, text, parse_mode="HTML", reply_markup=complaint_admin_kb(c.id),
+                                   reply_parameters=reply_params)
+            sent += 1
+        except Exception as e:  # noqa: BLE001
+            logger.warning("shikoyat adminga yuborilmadi (%s): %s", admin_id, e)
+    return sent
+
+
+@router.message(F.text.in_(BTN_COMPLAINT_TEXTS))
+async def complaint_menu(message: Message, state: FSMContext):
+    lang = await gate(message)
+    if not lang:
+        return
+    if not ADMIN_IDS:
+        await state.clear()
+        await message.answer(t(lang, "complaint_unavailable"))
+        return
+    await state.set_state(ComplaintState.waiting)
+    await message.answer(t(lang, "complaint_prompt"), parse_mode="HTML")
+
+
+@router.message(ComplaintState.waiting)
+async def complaint_receive(message: Message, state: FSMContext):
+    lang = await gate(message)
+    if not lang:
+        return
+    uid = message.from_user.id
+    body = (message.text or message.caption or "").strip()
+    if body.lower() == "/cancel":
+        await state.clear()
+        await message.answer(t(lang, "complaint_cancelled"), reply_markup=user_main_menu(lang))
+        return
+    hour_ago = datetime.utcnow() - timedelta(hours=1)
+    async with async_session() as session:
+        recent = await session.scalar(select(func.count(Complaint.id)).where(
+            and_(Complaint.user_id == uid, Complaint.created_at >= hour_ago))) or 0
+    if recent >= COMPLAINT_HOURLY_LIMIT and uid not in ADMIN_IDS:
+        await message.answer(t(lang, "complaint_limit", limit=COMPLAINT_HOURLY_LIMIT))
+        return
+    c = Complaint(user_id=uid, chat_id=message.chat.id, username=message.from_user.username,
+                  full_name=message.from_user.full_name or "-", lang=lang, kind=_complaint_kind(message), body=body[:4000])
+    async with async_session() as session:
+        session.add(c)
+        await session.commit()
+    delivered = await _send_complaint_to_admins(message.bot, c, message)
+    logger.info("shikoyat #%s saqlandi, adminlarga yetkazildi: %s/%s", c.id, delivered, len(ADMIN_IDS))
+    await state.clear()
+    await message.answer(t(lang, "complaint_sent", id=c.id), reply_markup=user_main_menu(lang))
 
 
 async def send_lyrics(message: Message, lang: str, data: dict):

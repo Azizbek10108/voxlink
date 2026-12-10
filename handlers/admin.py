@@ -10,11 +10,12 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from sqlalchemy import select, func
 
 from config import ADMIN_IDS, ADMIN_PASSWORD
-from database import async_session, User, SearchLog
+from database import async_session, User, SearchLog, Complaint
+from locales.texts import t
 from keyboards.buttons import (
     admin_menu_kb, admin_update_kb, admin_back_kb, admin_bcast_confirm_kb, admin_bcast_stop_kb, admin_wmedia_kb,
 )
@@ -478,4 +479,116 @@ async def wmedia_clear(callback: CallbackQuery, state: FSMContext):
     n = await clear_wait_media()
     await state.clear()
     await _edit(callback, f"🗑 O'chirildi: {n} ta.\n\n👨‍💼 <b>Admin panel</b>", admin_menu_kb())
+    await callback.answer()
+
+
+# ==================== SHIKOYATLAR ====================
+# Foydalanuvchi shikoyatlari barcha adminlarga to'liq keladi. Bu yerda: javob berish, yopish va ro'yxat.
+# Tugmalar faqat ADMIN_IDS dagilar uchun ishlaydi (parol sessiyasi shart emas — xabar zaten faqat adminlarga yuborilgan).
+
+class ComplaintReply(StatesGroup):
+    waiting = State()
+
+
+def _cmp_id(data: str) -> int:
+    return int(data.rsplit("_", 1)[1])
+
+
+@router.callback_query(F.data.startswith("cmp_reply_"))
+async def cmp_reply_start(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("🔐 Ruxsat yo'q", show_alert=True)
+        return
+    cid = _cmp_id(callback.data)
+    async with async_session() as session:
+        c = await session.get(Complaint, cid)
+    if not c:
+        await callback.answer("Shikoyat topilmadi", show_alert=True)
+        return
+    await state.set_state(ComplaintReply.waiting)
+    await state.update_data(cid=cid)
+    await callback.message.answer(
+        f"✉️ <b>#{cid}</b> shikoyatiga javobingizni yuboring (matn yoki rasm/video/ovoz).\nBekor qilish: /cancel",
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.message(ComplaintReply.waiting)
+async def cmp_reply_send(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        await state.clear()
+        return
+    if (message.text or "").strip().lower() == "/cancel":
+        await state.clear()
+        await message.answer("❌ Javob bekor qilindi.")
+        return
+    cid = (await state.get_data()).get("cid")
+    async with async_session() as session:
+        c = await session.get(Complaint, cid) if cid else None
+    if not c:
+        await state.clear()
+        await message.answer("⚠️ Shikoyat topilmadi.")
+        return
+    try:
+        if message.text:
+            await message.bot.send_message(c.chat_id, t(c.lang, "complaint_reply", id=cid, text=html.escape(message.text)),
+                                           parse_mode="HTML")
+        else:   # media: avval sarlavha, keyin asl xabar nusxasi (izoh ham saqlanadi)
+            await message.bot.send_message(c.chat_id, t(c.lang, "complaint_reply", id=cid, text="⬇️"), parse_mode="HTML")
+            await message.bot.copy_message(c.chat_id, message.chat.id, message.message_id)
+    except TelegramForbiddenError:
+        await message.answer("⚠️ Foydalanuvchi botni bloklagan — javob yetib bormadi.")
+        await state.clear()
+        return
+    except Exception as e:  # noqa: BLE001
+        logger.warning("shikoyatga javob yuborilmadi: %s", e)
+        await message.answer(f"⚠️ Javob yuborilmadi: {html.escape(str(e)[:150])}")
+        return
+    async with async_session() as session:
+        c = await session.get(Complaint, cid)
+        c.status, c.answered_at, c.answered_by = "answered", datetime.utcnow(), message.from_user.id
+        await session.commit()
+    await state.clear()
+    await message.answer(f"✅ Javob #{cid} foydalanuvchiga yuborildi.")
+
+
+@router.callback_query(F.data.startswith("cmp_close_"))
+async def cmp_close(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("🔐 Ruxsat yo'q", show_alert=True)
+        return
+    cid = _cmp_id(callback.data)
+    async with async_session() as session:
+        c = await session.get(Complaint, cid)
+        if c and c.status != "answered":
+            c.status = "closed"
+            await session.commit()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.message.answer(f"✅ Shikoyat #{cid} yopildi.")
+    await callback.answer()
+
+
+@router.callback_query(F.data == "adm_cmp")
+async def admin_complaints(callback: CallbackQuery):
+    if not await _guard(callback):
+        return
+    async with async_session() as session:
+        counts = dict((await session.execute(select(Complaint.status, func.count(Complaint.id)).group_by(Complaint.status))).all())
+        newest = (await session.execute(
+            select(Complaint).where(Complaint.status == "new").order_by(Complaint.id.desc()).limit(10)
+        )).scalars().all()
+    rows = [[InlineKeyboardButton(
+        text=f"✉️ #{c.id} {c.full_name[:14]}: {(c.body or c.kind)[:22]}", callback_data=f"cmp_reply_{c.id}")] for c in newest]
+    rows.append([InlineKeyboardButton(text="🔙 Orqaga", callback_data="adm_back")])
+    await _edit(
+        callback,
+        "📬 <b>Shikoyatlar</b>\n\n"
+        f"🆕 Javobsiz: <b>{counts.get('new', 0)}</b>   ✅ Javob berilgan: {counts.get('answered', 0)}   🗂 Yopilgan: {counts.get('closed', 0)}\n\n"
+        + ("Javobsiz shikoyatlar (so'nggi 10 ta) — bosib javob bering:" if newest else "Javobsiz shikoyat yo'q 🎉"),
+        InlineKeyboardMarkup(inline_keyboard=rows),
+    )
     await callback.answer()

@@ -89,7 +89,17 @@ async def run_diagnostics() -> str:
     verdict = "tez" if cpu < 0.4 else ("o'rtacha" if cpu < 0.8 else "SEKIN (CPU cheklangan, masalan Render Free ≈0.1 CPU)")
     out.append(f"{'✅' if cpu < 0.8 else '⚠️'} Protsessor testi: <b>{cpu:.2f} s</b> — {verdict}")
     out.append("   <i>(oddiy kompyuterda taxminan 0.08–0.3 s bo'ladi; 0.8 s dan ko'p bo'lsa — server sekin)</i>")
-    out.append(f"🧠 Bot xotirasi: {_rss_mb()}")
+    from utils import blackbox
+    snap = blackbox.memory_snapshot()
+    if snap.get("used_mb") is not None:
+        lim = snap.get("limit_mb")
+        pct = f" ({snap['used_mb'] * 100 // lim}%)" if lim else ""
+        warn = "⚠️" if lim and snap["used_mb"] >= 0.8 * lim else "✅"
+        out.append(f"{warn} Konteyner xotirasi: <b>{snap['used_mb']} MB</b>" + (f" / {lim} MB{pct}" if lim else "")
+                   + f"  <i>(eng yuqorisi: {blackbox._state['peak']} MB)</i>")
+    out.append(f"🐢 Event loop kechikishi (so'nggi daqiqada eng katta): <b>{blackbox._state['lag_ms']} ms</b>"
+               + ("  ⚠️ <i>bot qotib qolgan</i>" if blackbox._state["lag_ms"] >= 3000 else ""))
+    out.append(f"🧠 Bot jarayoni: {_rss_mb()}")
     pc = _proc_counts()
     busy = sum(pc.values())
     out.append(f"{'✅' if busy == 0 else '⚠️'} Fon jarayonlari: yt-dlp {pc['yt-dlp']}, ffmpeg {pc['ffmpeg']}, deno {pc['deno']}"

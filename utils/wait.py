@@ -55,13 +55,13 @@ class Target:
 
 
 # ---------------- kutish stiker/GIF lari (admin qo'shadi) ----------------
-_cache = {"ts": 0.0, "items": []}
+_cache = {"ts": None, "items": []}   # ts=None — hali o'qilmagan (time.monotonic() yangi serverda kichik bo'lishi mumkin, 0.0 bilan taqqoslab bo'lmaydi)
 
 
 async def get_wait_media() -> list:
     """[(kind, file_id)] — 60 soniya keshlanadi (har so'rovda bazaga bormaslik uchun)."""
     now = time.monotonic()
-    if now - _cache["ts"] < 60:
+    if _cache["ts"] is not None and now - _cache["ts"] < 60:
         return _cache["items"]
     try:
         async with async_session() as s:
@@ -74,7 +74,7 @@ async def get_wait_media() -> list:
 
 
 def invalidate() -> None:
-    _cache["ts"] = 0.0
+    _cache["ts"] = None
 
 
 async def add_wait_media(kind: str, file_id: str) -> int:

@@ -5,18 +5,21 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeybo
 from locales.texts import t, TEXTS
 from utils.downloader import VIDEO_MAX_HEIGHT
 
-# Reply-tugmalar matni (har bir tilda) — handlerlar shu matnlar bo'yicha ishlaydi
-BTN_RECOGNIZE_TEXTS = {TEXTS[lg]["btn_download"] for lg in TEXTS}
-BTN_LYRICS_TEXTS = {TEXTS[lg]["btn_lyrics"] for lg in TEXTS}
+# Reply-tugmalar matni (har bir tilda) — handlerlar shu matnlar bo'yicha ishlaydi.
+# "Aniqlash va matn" bitta tugma; ESKI tugmalar ("Musiqani aniqlash", "Qo'shiq matni") ham shu oqimga yo'naltiriladi
+# (foydalanuvchilarning telefonida eski klaviatura qolgan bo'lishi mumkin).
+BTN_FIND_TEXTS = ({TEXTS[lg]["btn_find"] for lg in TEXTS} | {TEXTS[lg]["btn_download"] for lg in TEXTS}
+                  | {TEXTS[lg]["btn_lyrics"] for lg in TEXTS})
+BTN_COMPLAINT_TEXTS = {TEXTS[lg]["btn_complaint"] for lg in TEXTS}
 BTN_LANGUAGE_TEXTS = {TEXTS[lg]["btn_language"] for lg in TEXTS}
-MENU_TEXTS = BTN_RECOGNIZE_TEXTS | BTN_LYRICS_TEXTS | BTN_LANGUAGE_TEXTS
+MENU_TEXTS = BTN_FIND_TEXTS | BTN_COMPLAINT_TEXTS | BTN_LANGUAGE_TEXTS
 
 
 def user_main_menu(lang: str = "uz") -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text=t(lang, "btn_download"))],
-            [KeyboardButton(text=t(lang, "btn_lyrics")), KeyboardButton(text=t(lang, "btn_language"))],
+            [KeyboardButton(text=t(lang, "btn_find"))],
+            [KeyboardButton(text=t(lang, "btn_complaint")), KeyboardButton(text=t(lang, "btn_language"))],
         ],
         resize_keyboard=True,
     )
@@ -72,6 +75,7 @@ def admin_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📊 Statistika (userlar)", callback_data="adm_stats")],
         [InlineKeyboardButton(text="📢 Xabar yuborish (reklama)", callback_data="adm_bcast")],
+        [InlineKeyboardButton(text="📬 Shikoyatlar", callback_data="adm_cmp")],
         [InlineKeyboardButton(text="🩺 Diagnostika (sekinlik/xatolar)", callback_data="adm_diag")],
         [InlineKeyboardButton(text="🎞 Kutish stikeri / GIF", callback_data="adm_wmedia")],
         [InlineKeyboardButton(text="🔄 Kutubxonalarni yangilash", callback_data="adm_update")],
@@ -96,6 +100,13 @@ def admin_wmedia_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🗑 Hammasini o'chirish", callback_data="wm_clear")],
         [InlineKeyboardButton(text="🔙 Orqaga", callback_data="adm_back")],
     ])
+
+
+def complaint_admin_kb(cid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✉️ Javob berish", callback_data=f"cmp_reply_{cid}"),
+        InlineKeyboardButton(text="✅ Yopish", callback_data=f"cmp_close_{cid}"),
+    ]])
 
 
 def admin_update_kb() -> InlineKeyboardMarkup:

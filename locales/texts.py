@@ -65,7 +65,24 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'uploading': '📤 Yuborilmoqda...',
         'job_resumed': "♻️ Server qayta ishga tushdi — so'rovingiz avtomatik davom ettirilmoqda, biroz kuting...",
         'job_lost': "⚠️ Kechirasiz, server qayta ishga tushgani sababli so'rovingiz bajarilmadi. Iltimos, uni yana yuboring.",
-        'generic_error': "⚠️ Kutilmagan xatolik yuz berdi. Birozdan keyin yana urinib ko'ring."},
+        'generic_error': "⚠️ Kutilmagan xatolik yuz berdi. Birozdan keyin yana urinib ko'ring.",
+        'btn_find': '🎤 Aniqlash va matn',
+        'find_prompt': '🎤 <b>Musiqa aniqlash va matn</b>\n'
+                       '\n'
+                       "• Qo'shiq parchasini yuboring (ovozli xabar, audio yoki qisqa video, 20 MB gacha) — nomini aniqlayman.\n"
+                       "• Yoki qo'shiq <b>nomini</b> / matnidan parchani yozing — matnini topib beraman.",
+        'btn_complaint': '📝 Shikoyat',
+        'complaint_prompt': '📝 <b>Shikoyat yoki taklif</b>\n'
+                            '\n'
+                            "Muammoni yozing. Matn, skrinshot, video yoki ovozli xabar yuborishingiz mumkin — hammasi <b>to'liq "
+                            'adminga</b> yetkaziladi, javob shu yerga keladi.\n'
+                            '\n'
+                            'Bekor qilish: /cancel',
+        'complaint_sent': '✅ Shikoyatingiz adminga yuborildi (№{id}). Javob kelsa, shu yerga yuboramiz.',
+        'complaint_limit': "⏳ Soatiga ko'pi bilan {limit} ta shikoyat yuborish mumkin. Keyinroq urinib ko'ring.",
+        'complaint_unavailable': "⚠️ Hozircha shikoyat qabul qilinmayapti. Keyinroq urinib ko'ring.",
+        'complaint_reply': '📩 <b>Admin javobi</b> (shikoyat №{id}):\n\n{text}',
+        'complaint_cancelled': '❌ Bekor qilindi.'},
  'ru': {'channel': '📢 Наш канал',
         'btn_download': '🎤 Распознать музыку',
         'btn_lyrics': '🎵 Текст песни',
@@ -131,7 +148,24 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'uploading': '📤 Отправляется...',
         'job_resumed': '♻️ Сервер перезапустился — ваш запрос автоматически продолжается, подождите немного...',
         'job_lost': '⚠️ Извините, из-за перезапуска сервера ваш запрос не был выполнен. Пожалуйста, отправьте его ещё раз.',
-        'generic_error': '⚠️ Произошла непредвиденная ошибка. Попробуйте ещё раз чуть позже.'},
+        'generic_error': '⚠️ Произошла непредвиденная ошибка. Попробуйте ещё раз чуть позже.',
+        'btn_find': '🎤 Распознать и текст',
+        'find_prompt': '🎤 <b>Распознавание музыки и текст</b>\n'
+                       '\n'
+                       '• Отправьте фрагмент песни (голосовое, аудио или короткое видео, до 20 МБ) — определю название.\n'
+                       '• Или напишите <b>название</b> / фрагмент текста песни — найду текст.',
+        'btn_complaint': '📝 Жалоба',
+        'complaint_prompt': '📝 <b>Жалоба или предложение</b>\n'
+                            '\n'
+                            'Опишите проблему. Можно отправить текст, скриншот, видео или голосовое — всё будет доставлено администратору '
+                            '<b>полностью</b>, ответ придёт сюда.\n'
+                            '\n'
+                            'Отмена: /cancel',
+        'complaint_sent': '✅ Ваша жалоба отправлена администратору (№{id}). Ответ придёт сюда.',
+        'complaint_limit': '⏳ В час можно отправить не более {limit} жалоб. Попробуйте позже.',
+        'complaint_unavailable': '⚠️ Сейчас жалобы не принимаются. Попробуйте позже.',
+        'complaint_reply': '📩 <b>Ответ администратора</b> (жалоба №{id}):\n\n{text}',
+        'complaint_cancelled': '❌ Отменено.'},
  'en': {'channel': '📢 Our channel',
         'btn_download': '🎤 Recognize music',
         'btn_lyrics': '🎵 Song Lyrics',
@@ -198,7 +232,24 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'uploading': '📤 Sending...',
         'job_resumed': '♻️ The server restarted — your request is being resumed automatically, please wait...',
         'job_lost': '⚠️ Sorry, your request could not be completed because the server restarted. Please send it again.',
-        'generic_error': '⚠️ An unexpected error occurred. Please try again shortly.'},
+        'generic_error': '⚠️ An unexpected error occurred. Please try again shortly.',
+        'btn_find': '🎤 Recognize & lyrics',
+        'find_prompt': '🎤 <b>Music recognition & lyrics</b>\n'
+                       '\n'
+                       "• Send a song snippet (voice message, audio or short video, up to 20 MB) — I'll identify it.\n"
+                       "• Or type the <b>song name</b> / a lyrics fragment — I'll find the lyrics.",
+        'btn_complaint': '📝 Complaint',
+        'complaint_prompt': '📝 <b>Complaint or suggestion</b>\n'
+                            '\n'
+                            'Describe the problem. You can send text, a screenshot, a video or a voice message — it goes to the admin '
+                            '<b>in full</b> and the reply will come here.\n'
+                            '\n'
+                            'Cancel: /cancel',
+        'complaint_sent': '✅ Your complaint was sent to the admin (#{id}). The reply will arrive here.',
+        'complaint_limit': '⏳ You can send at most {limit} complaints per hour. Please try later.',
+        'complaint_unavailable': '⚠️ Complaints are not being accepted right now. Please try later.',
+        'complaint_reply': '📩 <b>Admin reply</b> (complaint #{id}):\n\n{text}',
+        'complaint_cancelled': '❌ Cancelled.'},
  'es': {'channel': '📢 Nuestro canal',
         'btn_download': '🎤 Reconocer música',
         'btn_lyrics': '🎵 Letra de canción',
@@ -264,7 +315,24 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'uploading': '📤 Enviando...',
         'job_resumed': '♻️ El servidor se reinició: tu solicitud continúa automáticamente, espera un poco...',
         'job_lost': '⚠️ Lo sentimos, tu solicitud no se completó porque el servidor se reinició. Envíala de nuevo.',
-        'generic_error': '⚠️ Ocurrió un error inesperado. Inténtalo de nuevo en un momento.'},
+        'generic_error': '⚠️ Ocurrió un error inesperado. Inténtalo de nuevo en un momento.',
+        'btn_find': '🎤 Reconocer y letra',
+        'find_prompt': '🎤 <b>Reconocer música y letra</b>\n'
+                       '\n'
+                       '• Envía un fragmento de la canción (mensaje de voz, audio o video corto, hasta 20 MB) — la identifico.\n'
+                       '• O escribe el <b>nombre</b> / un fragmento de la letra — busco la letra.',
+        'btn_complaint': '📝 Queja',
+        'complaint_prompt': '📝 <b>Queja o sugerencia</b>\n'
+                            '\n'
+                            'Describe el problema. Puedes enviar texto, captura, video o mensaje de voz: llega al administrador '
+                            '<b>completo</b> y la respuesta vendrá aquí.\n'
+                            '\n'
+                            'Cancelar: /cancel',
+        'complaint_sent': '✅ Tu queja fue enviada al administrador (n.º {id}). La respuesta llegará aquí.',
+        'complaint_limit': '⏳ Puedes enviar como máximo {limit} quejas por hora. Inténtalo más tarde.',
+        'complaint_unavailable': '⚠️ Por ahora no se aceptan quejas. Inténtalo más tarde.',
+        'complaint_reply': '📩 <b>Respuesta del administrador</b> (queja n.º {id}):\n\n{text}',
+        'complaint_cancelled': '❌ Cancelado.'},
  'tr': {'channel': '📢 Kanalımız',
         'btn_download': '🎤 Müziği tanı',
         'btn_lyrics': '🎵 Şarkı sözü',
@@ -330,7 +398,24 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'uploading': '📤 Gönderiliyor...',
         'job_resumed': '♻️ Sunucu yeniden başladı — isteğiniz otomatik olarak devam ediyor, lütfen bekleyin...',
         'job_lost': '⚠️ Üzgünüz, sunucu yeniden başladığı için isteğiniz tamamlanamadı. Lütfen tekrar gönderin.',
-        'generic_error': '⚠️ Beklenmeyen bir hata oluştu. Lütfen biraz sonra tekrar deneyin.'},
+        'generic_error': '⚠️ Beklenmeyen bir hata oluştu. Lütfen biraz sonra tekrar deneyin.',
+        'btn_find': '🎤 Tanı ve sözler',
+        'find_prompt': '🎤 <b>Müzik tanıma ve sözler</b>\n'
+                       '\n'
+                       "• Şarkıdan bir parça gönderin (ses mesajı, ses dosyası veya kısa video, 20 MB'a kadar) — tanıyayım.\n"
+                       '• Veya şarkı <b>adını</b> / söz parçasını yazın — sözleri bulayım.',
+        'btn_complaint': '📝 Şikayet',
+        'complaint_prompt': '📝 <b>Şikayet veya öneri</b>\n'
+                            '\n'
+                            'Sorunu yazın. Metin, ekran görüntüsü, video veya ses mesajı gönderebilirsiniz — yöneticiye <b>eksiksiz</b> '
+                            'iletilir, yanıt buraya gelir.\n'
+                            '\n'
+                            'İptal: /cancel',
+        'complaint_sent': '✅ Şikayetiniz yöneticiye iletildi (No: {id}). Yanıt buraya gelecek.',
+        'complaint_limit': '⏳ Saatte en fazla {limit} şikayet gönderebilirsiniz. Lütfen daha sonra deneyin.',
+        'complaint_unavailable': '⚠️ Şu anda şikayet kabul edilmiyor. Lütfen daha sonra deneyin.',
+        'complaint_reply': '📩 <b>Yönetici yanıtı</b> (şikayet No: {id}):\n\n{text}',
+        'complaint_cancelled': '❌ İptal edildi.'},
  'de': {'channel': '📢 Unser Kanal',
         'btn_download': '🎤 Musik erkennen',
         'btn_lyrics': '🎵 Songtext',
@@ -398,7 +483,24 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'job_resumed': '♻️ Der Server wurde neu gestartet — deine Anfrage wird automatisch fortgesetzt, bitte warten...',
         'job_lost': '⚠️ Entschuldigung, deine Anfrage konnte wegen eines Serverneustarts nicht abgeschlossen werden. Bitte sende sie '
                     'erneut.',
-        'generic_error': '⚠️ Ein unerwarteter Fehler ist aufgetreten. Bitte versuche es gleich noch einmal.'}}
+        'generic_error': '⚠️ Ein unerwarteter Fehler ist aufgetreten. Bitte versuche es gleich noch einmal.',
+        'btn_find': '🎤 Erkennen & Text',
+        'find_prompt': '🎤 <b>Musikerkennung & Songtext</b>\n'
+                       '\n'
+                       '• Sende einen Songausschnitt (Sprachnachricht, Audio oder kurzes Video, bis 20 MB) — ich erkenne ihn.\n'
+                       '• Oder schreibe den <b>Songnamen</b> / einen Textausschnitt — ich suche den Text.',
+        'btn_complaint': '📝 Beschwerde',
+        'complaint_prompt': '📝 <b>Beschwerde oder Vorschlag</b>\n'
+                            '\n'
+                            'Beschreibe das Problem. Du kannst Text, Screenshot, Video oder Sprachnachricht senden — es geht '
+                            '<b>vollständig</b> an den Admin, die Antwort kommt hierher.\n'
+                            '\n'
+                            'Abbrechen: /cancel',
+        'complaint_sent': '✅ Deine Beschwerde wurde an den Admin gesendet (Nr. {id}). Die Antwort kommt hierher.',
+        'complaint_limit': '⏳ Du kannst höchstens {limit} Beschwerden pro Stunde senden. Bitte versuche es später.',
+        'complaint_unavailable': '⚠️ Beschwerden werden derzeit nicht angenommen. Bitte versuche es später.',
+        'complaint_reply': '📩 <b>Antwort des Admins</b> (Beschwerde Nr. {id}):\n\n{text}',
+        'complaint_cancelled': '❌ Abgebrochen.'}}
 
 
 def t(lang: str, key: str, **kwargs) -> str:

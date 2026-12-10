@@ -48,6 +48,12 @@ _download_semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
 # Havola ma'lumotini olish va qidiruv ham yt-dlp ishga tushiradi — sekin serverda ular parallel ishlasa hammasi
 # sekinlashib, vaqt chegarasiga uriladi. Shuning uchun ular NAVBAT bilan ishlaydi (vaqt chegarasi faqat ishlash vaqtiga tegishli).
 _info_semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+# Tashqi jarayonlar (yt-dlp, ffmpeg, deno) PASTROQ ustuvorlik bilan ishlaydi: sekin serverda ular protsessorni
+# to'liq egallasa, botning o'zi (va /health javobi) qotib qoladi. nice 10 — botga doim birinchi navbat beriladi.
+CHILD_NICE = int(os.environ.get("CHILD_NICE", "10"))
+# Ixtiyoriy: Deno (YouTube himoyasini yechuvchi) uchun xotira (heap) chegarasi, MB. 0 = cheklovsiz (standart).
+# Server xotira yetishmasligidan o'lsa sinab ko'ring (masalan 192). Juda past qiymat YouTube'ni buzishi mumkin.
+DENO_HEAP_MB = int(os.environ.get("DENO_HEAP_MB", "0"))
 INFO_TIMEOUT = int(os.environ.get("INFO_TIMEOUT", "90"))            # havola ma'lumoti (soniya)
 SEARCH_TIMEOUT = int(os.environ.get("SEARCH_TIMEOUT", "60"))        # qidiruv (soniya)
 DOWNLOAD_TIMEOUT = int(os.environ.get("DOWNLOAD_TIMEOUT", "420"))   # audio/video yuklash (soniya)
@@ -99,6 +105,10 @@ async def _run_proc(cmd: list, timeout: float, env: dict = None) -> tuple:
     sekin serverning protsessorini band qilardi va keyingi so'rovlarni ham sekinlashtirardi.)
     """
     kwargs = {"stdout": asyncio.subprocess.PIPE, "stderr": asyncio.subprocess.PIPE}
+    if os.name == "posix" and CHILD_NICE > 0 and shutil.which("nice"):
+        cmd = ["nice", "-n", str(CHILD_NICE), *cmd]          # nice jarayonni o'rniga o'zi ishga tushiradi (PID o'zgarmaydi)
+    if DENO_HEAP_MB > 0:
+        env = {**(env if env is not None else os.environ), "DENO_V8_FLAGS": f"--max-old-space-size={DENO_HEAP_MB}"}
     if env is not None:
         kwargs["env"] = env
     if os.name == "posix":

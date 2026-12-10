@@ -13,6 +13,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.methods import AnswerCallbackQuery
 
 from config import BOT_TOKEN, PORT, ADMIN_IDS, DATABASE_URL, IS_SQLITE
+from utils import blackbox
 from database import init_db
 from handlers import user, admin, errors
 from middlewares.throttling import ThrottlingMiddleware, CallbackThrottlingMiddleware
@@ -38,6 +39,7 @@ class SafeAnswerCallback(BaseRequestMiddleware):
 async def start_web_server():
     """Render/Back4app kabi hostinglar veb-port kutadi; shuningdek tashqi 'uyg'otuvchi' (UptimeRobot) shu manzilga murojaat qiladi."""
     async def ok(_request):
+        blackbox.note_health()          # qora quti: oxirgi sog'liq tekshiruvi vaqti
         return web.Response(text="OK")
 
     app = web.Application()
@@ -151,6 +153,9 @@ async def main():
         raise SystemExit(1)
     logger.info("✅ Baza ulandi (%s)", "SQLite: voxlink.db" if IS_SQLITE else "PostgreSQL")
 
+    # Qora quti: oldingi nusxa nega to'xtaganini tahlil qiladi (kerak bo'lsa adminlarga xabar beradi) va holatni yozib boradi
+    await blackbox.boot(bot, ADMIN_IDS)
+    asyncio.create_task(blackbox.monitor_loop(user.active_jobs_summary))
     # Yetim (server qayta ishga tushganda yarim qolgan) yuklashlarni topib, avtomatik davom ettiradi
     asyncio.create_task(user.job_reaper_loop(bot))
 
@@ -167,7 +172,12 @@ async def main():
         asyncio.create_task(_upd())
 
     logger.info("✅ VoxLink Lite ishga tushdi")
-    await run_polling_forever(dp, bot)
+    try:
+        await run_polling_forever(dp, bot)
+        await blackbox.mark_graceful()      # polling toza to'xtadi (SIGTERM/Ctrl+C) — qora qutiga yozamiz
+    except Exception as e:  # noqa: BLE001
+        await blackbox.mark_crash(e)
+        raise
 
 
 if __name__ == "__main__":
