@@ -54,6 +54,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'too_long': "⚠️ Audio juda uzun (eng ko'pi {max} daqiqa).",
         'too_big': '⚠️ Fayl Telegram chegarasidan (50 MB) katta. Qisqaroq audio tanlang.',
         'busy': "⏳ Oldingi so'rovingiz hali bajarilmoqda, biroz kuting.",
+        'queue_full': "🚦 Hozir bot juda band — so'rovlar ko'p. 1–2 daqiqadan keyin qayta urinib ko'ring, iltimos 🙏",
         'rate_limit': "⏳ Soatlik limitga yetdingiz ({limit} ta). Keyinroq urinib ko'ring.",
         'expired': "❌ So'rov muddati tugagan, qaytadan yuboring.",
         'service_down': "⚠️ Musiqa aniqlash xizmati vaqtincha ishlamayapti. Birozdan keyin urinib ko'ring.",
@@ -70,6 +71,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'find_prompt': '🎤 <b>Musiqa aniqlash va matn</b>\n'
                        '\n'
                        "• Qo'shiq parchasini yuboring (ovozli xabar, audio yoki qisqa video, 20 MB gacha) — nomini aniqlayman.\n"
+                       "• <b>Havola</b> (YouTube, TikTok, Instagram...) yuboring — undagi qo'shiqni aniqlayman.\n"
                        "• Yoki qo'shiq <b>nomini</b> / matnidan parchani yozing — matnini topib beraman.",
         'btn_complaint': '📝 Shikoyat',
         'complaint_prompt': '📝 <b>Shikoyat yoki taklif</b>\n'
@@ -137,6 +139,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'too_long': '⚠️ Аудио слишком длинное (максимум {max} мин.).',
         'too_big': '⚠️ Файл больше лимита Telegram (50 МБ). Выберите аудио покороче.',
         'busy': '⏳ Предыдущий запрос ещё выполняется, подождите.',
+        'queue_full': '🚦 Сейчас бот очень загружен. Попробуйте снова через 1–2 минуты, пожалуйста 🙏',
         'rate_limit': '⏳ Вы достигли часового лимита ({limit}). Попробуйте позже.',
         'expired': '❌ Запрос устарел, отправьте заново.',
         'service_down': '⚠️ Сервис распознавания временно недоступен. Попробуйте чуть позже.',
@@ -153,6 +156,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'find_prompt': '🎤 <b>Распознавание музыки и текст</b>\n'
                        '\n'
                        '• Отправьте фрагмент песни (голосовое, аудио или короткое видео, до 20 МБ) — определю название.\n'
+                       '• Отправьте <b>ссылку</b> (YouTube, TikTok, Instagram...) — определю песню из неё.\n'
                        '• Или напишите <b>название</b> / фрагмент текста песни — найду текст.',
         'btn_complaint': '📝 Жалоба',
         'complaint_prompt': '📝 <b>Жалоба или предложение</b>\n'
@@ -220,6 +224,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'too_long': '⚠️ The audio is too long (max {max} minutes).',
         'too_big': "⚠️ The file exceeds Telegram's 50 MB limit. Pick a shorter audio.",
         'busy': '⏳ Your previous request is still running, please wait.',
+        'queue_full': '🚦 The bot is very busy right now. Please try again in 1–2 minutes 🙏',
         'rate_limit': "⏳ You've reached the hourly limit ({limit}). Please try again later.",
         'expired': '❌ This request has expired, please send it again.',
         'service_down': '⚠️ The recognition service is temporarily unavailable. Try again shortly.',
@@ -237,6 +242,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'find_prompt': '🎤 <b>Music recognition & lyrics</b>\n'
                        '\n'
                        "• Send a song snippet (voice message, audio or short video, up to 20 MB) — I'll identify it.\n"
+                       "• Send a <b>link</b> (YouTube, TikTok, Instagram...) — I'll identify the song in it.\n"
                        "• Or type the <b>song name</b> / a lyrics fragment — I'll find the lyrics.",
         'btn_complaint': '📝 Complaint',
         'complaint_prompt': '📝 <b>Complaint or suggestion</b>\n'
@@ -304,6 +310,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'too_long': '⚠️ El audio es demasiado largo (máx. {max} minutos).',
         'too_big': '⚠️ El archivo supera el límite de Telegram (50 MB). Elige un audio más corto.',
         'busy': '⏳ Tu solicitud anterior sigue en curso, espera.',
+        'queue_full': '🚦 El bot está muy ocupado ahora. Inténtalo de nuevo en 1–2 minutos, por favor 🙏',
         'rate_limit': '⏳ Has alcanzado el límite por hora ({limit}). Inténtalo más tarde.',
         'expired': '❌ La solicitud caducó, envíala de nuevo.',
         'service_down': '⚠️ El servicio de reconocimiento no está disponible temporalmente. Inténtalo en un rato.',
@@ -320,6 +327,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'find_prompt': '🎤 <b>Reconocer música y letra</b>\n'
                        '\n'
                        '• Envía un fragmento de la canción (mensaje de voz, audio o video corto, hasta 20 MB) — la identifico.\n'
+                       '• Envía un <b>enlace</b> (YouTube, TikTok, Instagram...) — identifico la canción.\n'
                        '• O escribe el <b>nombre</b> / un fragmento de la letra — busco la letra.',
         'btn_complaint': '📝 Queja',
         'complaint_prompt': '📝 <b>Queja o sugerencia</b>\n'
@@ -387,6 +395,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'too_long': '⚠️ Ses çok uzun (en fazla {max} dakika).',
         'too_big': '⚠️ Dosya Telegram sınırını (50 MB) aşıyor. Daha kısa bir ses seçin.',
         'busy': '⏳ Önceki isteğiniz hâlâ sürüyor, lütfen bekleyin.',
+        'queue_full': '🚦 Bot şu an çok yoğun. Lütfen 1–2 dakika sonra tekrar deneyin 🙏',
         'rate_limit': '⏳ Saatlik limite ulaştınız ({limit}). Lütfen daha sonra tekrar deneyin.',
         'expired': '❌ İstek süresi doldu, lütfen tekrar gönderin.',
         'service_down': '⚠️ Müzik tanıma servisi geçici olarak çalışmıyor. Biraz sonra tekrar deneyin.',
@@ -403,6 +412,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'find_prompt': '🎤 <b>Müzik tanıma ve sözler</b>\n'
                        '\n'
                        "• Şarkıdan bir parça gönderin (ses mesajı, ses dosyası veya kısa video, 20 MB'a kadar) — tanıyayım.\n"
+                       '• Bir <b>bağlantı</b> (YouTube, TikTok, Instagram...) gönderin — şarkıyı tanıyayım.\n'
                        '• Veya şarkı <b>adını</b> / söz parçasını yazın — sözleri bulayım.',
         'btn_complaint': '📝 Şikayet',
         'complaint_prompt': '📝 <b>Şikayet veya öneri</b>\n'
@@ -470,6 +480,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'too_long': '⚠️ Das Audio ist zu lang (max. {max} Minuten).',
         'too_big': '⚠️ Die Datei überschreitet das Telegram-Limit (50 MB). Wähle ein kürzeres Audio.',
         'busy': '⏳ Deine vorherige Anfrage läuft noch, bitte warten.',
+        'queue_full': '🚦 Der Bot ist gerade stark ausgelastet. Bitte versuche es in 1–2 Minuten erneut 🙏',
         'rate_limit': '⏳ Du hast das Stundenlimit erreicht ({limit}). Bitte versuche es später erneut.',
         'expired': '❌ Die Anfrage ist abgelaufen, bitte sende sie erneut.',
         'service_down': '⚠️ Der Erkennungsdienst ist vorübergehend nicht verfügbar. Versuche es gleich noch einmal.',
@@ -488,6 +499,7 @@ TEXTS = {'uz': {'channel': '📢 Kanalimiz',
         'find_prompt': '🎤 <b>Musikerkennung & Songtext</b>\n'
                        '\n'
                        '• Sende einen Songausschnitt (Sprachnachricht, Audio oder kurzes Video, bis 20 MB) — ich erkenne ihn.\n'
+                       '• Sende einen <b>Link</b> (YouTube, TikTok, Instagram...) — ich erkenne den Song.\n'
                        '• Oder schreibe den <b>Songnamen</b> / einen Textausschnitt — ich suche den Text.',
         'btn_complaint': '📝 Beschwerde',
         'complaint_prompt': '📝 <b>Beschwerde oder Vorschlag</b>\n'

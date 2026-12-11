@@ -6,7 +6,7 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     DENO_INSTALL=/usr/local \
-    MAX_CONCURRENT_JOBS=2 \
+    MAX_CONCURRENT_JOBS=1 \
     SHAZAM_WORKERS=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

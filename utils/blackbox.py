@@ -243,3 +243,15 @@ async def mark_crash(err: BaseException) -> None:
             await s.commit()
     except Exception:  # noqa: BLE001
         pass
+
+
+def memory_ratio():
+    """Oxirgi o'lchangan xotira ulushi (0..1) yoki None. monitor_loop har INTERVAL soniyada yangilaydi — o'qish bepul."""
+    try:
+        snap = _state.get("last_mem") or {}
+        used, lim = snap.get("used_mb"), snap.get("limit_mb")
+        if used is not None and lim and int(lim) > 0:
+            return used / int(lim)
+    except Exception:  # noqa: BLE001
+        pass
+    return None

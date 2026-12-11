@@ -31,6 +31,8 @@ from utils.downloader import (
     download_video_light,
     recognize_music, pick_best_result,
 )
+from utils import blackbox
+from utils.downloader import queue_waiting, queue_running
 from utils.filecache import cache_key, get_cached, put_cached, drop_cached
 from utils.lyrics import get_lyrics, find_song_by_lyrics
 from utils.memstore import TTLStore
@@ -160,6 +162,20 @@ def _rm_tmp(path: str):
         pass
 
 
+MAX_QUEUE = int(os.environ.get("MAX_QUEUE", "8"))                 # shundan ko'p so'rov navbatda bo'lsa — yangisi rad etiladi
+MEM_GUARD = float(os.environ.get("MEM_GUARD", "0.90"))            # xotira shu ulushdan oshsa (va ish ketayotgan bo'lsa) — yangisi rad etiladi
+
+
+async def _admit(message, lang: str) -> bool:
+    """Ko'p odam kirganda bot qulamasligi uchun: navbat juda uzun yoki xotira to'lay deb tursa — yangi og'ir so'rov
+    jimgina osilib qolmaydi, balki muloyim xabar bilan rad etiladi (hech narsa buzilmaydi, foydalanuvchi keyinroq urinadi)."""
+    ratio = blackbox.memory_ratio()
+    if queue_waiting() >= MAX_QUEUE or (ratio is not None and ratio >= MEM_GUARD and queue_running() >= 1):
+        await message.answer(t(lang, "queue_full"))
+        return False
+    return True
+
+
 async def _begin_job(message, uid: int, lang: str, force: bool = False) -> bool:
     """Og'ir ish boshlashdan oldin tekshiruvlar: limit va band emasligi. True — boshlash mumkin.
     force=True — server qayta ishga tushgandan keyin ishni TIKLASH: foydalanuvchini qayta tekshirmaymiz."""
@@ -168,6 +184,8 @@ async def _begin_job(message, uid: int, lang: str, force: bool = False) -> bool:
         return True
     if uid in _busy:
         await message.answer(t(lang, "busy"))
+        return False
+    if not await _admit(message, lang):
         return False
     async with timed("baza: limit tekshiruvi", uid):
         limited = await over_limit(uid)
@@ -686,14 +704,29 @@ async def send_lyrics(message: Message, lang: str, data: dict):
 
 @router.message(LyricsState.waiting_query, F.text)
 async def lyrics_query(message: Message, state: FSMContext):
+    """'Aniqlash va matn': havola -> qo'shiqni aniqlaydi; qo'shiq nomi / matn parchasi -> matnini topadi;
+    matn topilmasa -> nom bo'yicha musiqa qidiradi. (Audio / ovoz / video alohida ishlaydi — media_recognize.)"""
     lang = await gate(message)
     if not lang:
         return
     await state.clear()
+    uid = message.from_user.id
     query = message.text.strip()
-    if await over_limit(message.from_user.id):
+
+    # 1) HAVOLA (YouTube, TikTok, Instagram...) — audio parchasidan qo'shiqni aniqlaymiz
+    if is_url(query):
+        url = extract_url(query)
+        if not is_valid_url(url):
+            await message.answer(t(lang, "err_invalid_link"))
+            return
+        await _recognize_link(message, uid, lang, url)
+        return
+
+    if await over_limit(uid):
         await message.answer(t(lang, "rate_limit", limit=HOURLY_LIMIT))
         return
+
+    # 2) Nom yoki matn parchasi — qo'shiq matnini qidiramiz
     async with Wait(message, t(lang, "lyrics_loading"), ChatAction.TYPING):
         # 4+ so'z — qo'shiq matnidan parcha deb olinadi (asl qo'shiqni topadi), aks holda nom sifatida qidiriladi
         if len(query.split()) >= 4:
@@ -704,8 +737,19 @@ async def lyrics_query(message: Message, state: FSMContext):
             data = await get_lyrics(query)
             if not (data and data.get("found")):
                 data = await find_song_by_lyrics(query)
-    await log_action(message.from_user.id, query, "lyrics")
-    await send_lyrics(message, lang, data or {})
+    await log_action(uid, query, "lyrics")
+    if data and data.get("found") and data.get("lyrics"):
+        await send_lyrics(message, lang, data)
+        return
+
+    # 3) Matn topilmadi — nom bo'yicha musiqa qidiramiz (natijadan tanlab yuklab olish mumkin)
+    async with Wait(message, t(lang, "searching"), ChatAction.TYPING):
+        results = await search_media(query, limit=5)
+    if results:
+        store[f"{uid}:results"] = results
+        await message.answer(t(lang, "results_all"), parse_mode="HTML", reply_markup=search_results_kb(results))
+    else:
+        await message.answer(t(lang, "lyrics_not_found"))
 
 
 @router.callback_query(F.data == "rec_lyr")
@@ -775,6 +819,8 @@ async def text_handler(message: Message, state: FSMContext):
         url = extract_url(text)
         if not is_valid_url(url):
             await message.answer(t(lang, "err_invalid_link"))
+            return
+        if not await _admit(message, lang):
             return
         async with Wait(message, t(lang, "getting_info"), ChatAction.TYPING):
             async with timed("havola ma'lumoti (yt-dlp)", uid):
@@ -861,6 +907,33 @@ async def link_video(callback: CallbackQuery):
     await deliver_video(callback.message, uid, lang, url, int(info.get("duration") or 0), info.get("_json"))
 
 
+async def _recognize_link(message: Message, uid: int, lang: str, url: str):
+    """Havoladan audio parchasini olib, qo'shiqni aniqlaydi (tugma ham, 'Aniqlash va matn' ham shuni ishlatadi)."""
+    if not await _begin_job(message, uid, lang):
+        return
+    file_path = None
+    try:
+        async with Wait(message, t(lang, "recognizing"), ChatAction.TYPING):
+            file_path, err = await download_audio_snippet(url, seconds=60)
+            if not file_path:
+                await message.answer(t(lang, "ffmpeg_missing") if _is_ffmpeg_error(err) else f"❌ {err}")
+                return
+            async with timed("musiqa aniqlash (havola)", uid):
+                result = await recognize_music(file_path)
+        await log_action(uid, url, "recognize")
+        if result and result.get("found"):
+            await show_recognized(message, uid, lang, result)
+        else:
+            await _reply_not_recognized(message, lang, result or {})
+    except Exception as e:
+        logger.exception("link_recognize xatosi")
+        await message.answer(t(lang, "err_generic_e", e=str(e)[:200]))
+    finally:
+        _busy.discard(uid)
+        if file_path:
+            _rm_tmp(file_path)
+
+
 @router.callback_query(F.data == "dl_recog")
 async def link_recognize(callback: CallbackQuery):
     await callback.answer()
@@ -870,29 +943,7 @@ async def link_recognize(callback: CallbackQuery):
     if not url:
         await callback.message.answer(t(lang, "expired"))
         return
-    if not await _begin_job(callback.message, uid, lang):
-        return
-    file_path = None
-    try:
-        async with Wait(callback.message, t(lang, "recognizing"), ChatAction.TYPING):
-            file_path, err = await download_audio_snippet(url, seconds=60)
-            if not file_path:
-                await callback.message.answer(t(lang, "ffmpeg_missing") if _is_ffmpeg_error(err) else f"❌ {err}")
-                return
-            async with timed("musiqa aniqlash (havola)", uid):
-                result = await recognize_music(file_path)
-        await log_action(uid, url, "recognize")
-        if result and result.get("found"):
-            await show_recognized(callback.message, uid, lang, result)
-        else:
-            await _reply_not_recognized(callback.message, lang, result or {})
-    except Exception as e:
-        logger.exception("link_recognize xatosi")
-        await callback.message.answer(t(lang, "err_generic_e", e=str(e)[:200]))
-    finally:
-        _busy.discard(uid)
-        if file_path:
-            _rm_tmp(file_path)
+    await _recognize_link(callback.message, uid, lang, url)
 
 
 @router.callback_query(F.data == "rec_dl")

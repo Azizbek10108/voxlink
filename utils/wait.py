@@ -4,8 +4,11 @@ Kutish paytidagi jonli ko'rsatkich.
 Og'ir ish (yuklash, aniqlash...) bajarilayotganda foydalanuvchi "bot qotib qoldimi?" deb o'ylamasligi uchun:
   • progress xabari har ~4 soniyada yangilanadi: aylanuvchi emoji + o'tgan soniyalar
   • chat tepasida doimiy "yuklanmoqda..." holati (Telegram buni 5 soniyadan keyin o'chiradi — shuning uchun takrorlanadi)
-  • kutish uzoqqa cho'zilsa (>MEDIA_AFTER soniya) va admin stiker/GIF qo'shgan bo'lsa — shu ko'rsatiladi
-Ish tugagach hammasi (progress xabari, stiker) o'chiriladi.
+  • kutish uzoqqa cho'zilsa (>MEDIA_AFTER soniya) va admin GIF qo'shgan bo'lsa — xabar GIF'ga almashadi va
+    progress MATNI shu GIF'ning izohi (caption) bo'lib qoladi: GIF ham, matn ham BITTA xabarda ko'rinadi.
+    (Stiker izoh qabul qilmaydi — faqat stiker qo'shilgan bo'lsa u matn xabari yonida alohida chiqadi.)
+  • ko'p foydalanuvchi bir vaqtda kutsa, yangilash oralig'i avtomatik cho'ziladi (Telegram limiti ~30 so'rov/s)
+Ish tugagach hammasi (progress xabari, GIF, stiker) o'chiriladi.
 """
 import asyncio
 import logging
@@ -22,7 +25,8 @@ from database import async_session, WaitMedia
 logger = logging.getLogger(__name__)
 
 WAIT_TICK = float(os.environ.get("WAIT_TICK", "4"))          # progress yangilanish oralig'i (soniya)
-MEDIA_AFTER = float(os.environ.get("WAIT_MEDIA_AFTER", "6"))  # shundan uzoq kutilsa stiker/GIF ko'rsatiladi
+MEDIA_AFTER = float(os.environ.get("WAIT_MEDIA_AFTER", "3"))  # shundan uzoq kutilsa GIF/stiker ko'rsatiladi
+_active_waits = 0                                              # hozir nechta foydalanuvchi kutmoqda (yangilash tezligini moslash uchun)
 FRAMES = ["🎵", "🎶", "🎧", "🎼"]
 
 
@@ -113,6 +117,16 @@ async def _send_media(target):
 
 
 # ---------------- jonli kutish ko'rsatkichi ----------------
+def _queue_note() -> str:
+    """Bot band bo'lsa — foydalanuvchi 'qotib qoldimi?' deb o'ylamasligi uchun qisqa izoh."""
+    try:
+        from utils.downloader import queue_waiting
+        n = queue_waiting()
+        return f"\n🚦 Navbatda: {n}" if n > 0 else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 class Wait:
     """
     async with Wait(target, "⏳ Yuklanmoqda...", ChatAction.UPLOAD_DOCUMENT) as w:
@@ -124,8 +138,10 @@ class Wait:
         self.target = target
         self.stage = text
         self.action = action
-        self.msg = None
-        self.media = None
+        self.msg = None          # progress xabari (matn yoki GIF+izoh)
+        self.msg_is_gif = False  # True bo'lsa matn caption sifatida yangilanadi
+        self.media = None        # alohida stiker (faqat stiker qo'shilgan bo'lsa)
+        self.media_done = False
         self.task = None
         self.t0 = 0.0
 
@@ -134,7 +150,12 @@ class Wait:
         if action is not None:
             self.action = action
 
+    def _text(self, i: int, elapsed: float) -> str:
+        return f"{self.stage} {FRAMES[i % len(FRAMES)]}  {int(elapsed)} s{_queue_note()}"
+
     async def __aenter__(self):
+        global _active_waits
+        _active_waits += 1
         self.t0 = time.monotonic()
         try:
             self.msg = await self.target.answer(f"{self.stage} {FRAMES[0]}")
@@ -147,34 +168,62 @@ class Wait:
         self.task = asyncio.create_task(self._loop())
         return self
 
+    async def _show_media(self, i: int, elapsed: float) -> None:
+        """Uzoq kutilganda: GIF bo'lsa — matn xabarini GIF + izoh (caption) ga almashtiradi; bo'lmasa stiker."""
+        bot, chat_id = self.target.bot, self.target.chat.id
+        items = await get_wait_media()
+        gifs = [f for k, f in items if k == "animation"]
+        if gifs:
+            try:
+                new = await bot.send_animation(chat_id, random.choice(gifs), caption=self._text(i, elapsed))
+            except Exception as e:  # noqa: BLE001
+                logger.warning("kutish GIF'i yuborilmadi (file_id yaroqsiz bo'lishi mumkin): %s", str(e)[:100])
+                new = None
+            if new is not None:
+                old, self.msg, self.msg_is_gif = self.msg, new, True
+                if old:                       # eski faqat-matn xabarini olib tashlaymiz — endi matn GIF ostida
+                    try:
+                        await bot.delete_message(chat_id, old.message_id)
+                    except Exception:
+                        pass
+                return
+        if any(k == "sticker" for k, _ in items):
+            self.media = await _send_media(self.target) or None
+
     async def _loop(self):
         bot, chat_id = self.target.bot, self.target.chat.id
         i = 0
         try:
             while True:
-                await asyncio.sleep(WAIT_TICK)
+                # ko'p kutayotgan bo'lsa — kamroq yangilaymiz (har yangilash = 2 ta Telegram so'rovi; limit ~30/s)
+                await asyncio.sleep(max(WAIT_TICK, _active_waits / 8.0))
                 i += 1
                 elapsed = time.monotonic() - self.t0
                 try:
                     await bot.send_chat_action(chat_id, self.action)
                 except Exception:
                     pass
+                if not self.media_done and elapsed >= MEDIA_AFTER:
+                    self.media_done = True
+                    await self._show_media(i, elapsed)
                 if self.msg is not None:
                     try:
-                        await bot.edit_message_text(
-                            f"{self.stage} {FRAMES[i % len(FRAMES)]}  {int(elapsed)} s",
-                            chat_id=chat_id, message_id=self.msg.message_id,
-                        )
+                        if self.msg_is_gif:
+                            await bot.edit_message_caption(
+                                chat_id=chat_id, message_id=self.msg.message_id, caption=self._text(i, elapsed))
+                        else:
+                            await bot.edit_message_text(
+                                self._text(i, elapsed), chat_id=chat_id, message_id=self.msg.message_id)
                     except TelegramRetryAfter as e:
                         await asyncio.sleep(min(e.retry_after, 10))
                     except Exception:
                         pass          # "message is not modified" va h.k. — e'tiborsiz
-                if self.media is None and elapsed >= MEDIA_AFTER:
-                    self.media = await _send_media(self.target) or False
         except asyncio.CancelledError:
             pass
 
     async def __aexit__(self, exc_type, exc, tb):
+        global _active_waits
+        _active_waits = max(0, _active_waits - 1)
         if self.task:
             self.task.cancel()
             # gather(return_exceptions=True): task hali boshlanmagan bo'lsa ham CancelledError "natija" bo'lib qaytadi,

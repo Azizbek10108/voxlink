@@ -43,11 +43,55 @@ if VIDEO_MAX_HEIGHT not in (240, 360, 480, 720, 1080):
     VIDEO_MAX_HEIGHT = 480
 SHAZAM_TIMEOUT = int(os.environ.get("SHAZAM_TIMEOUT", "120"))              # bitta aniqlash uchun maksimal vaqt (soniya)
 SHAZAM_CLIP_SECONDS = int(os.environ.get("SHAZAM_CLIP_SECONDS", "20"))     # audio shu uzunlikka kesiladi (0 = kesmaslik)
-MAX_CONCURRENT_JOBS = max(1, int(os.environ.get("MAX_CONCURRENT_JOBS", "2")))
-_download_semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+MAX_CONCURRENT_JOBS = max(1, int(os.environ.get("MAX_CONCURRENT_JOBS", "1")))
+# MUHIM (xotira): har bir og'ir jarayon (yt-dlp + Deno, ffmpeg, Shazam ishchisi) alohida 100-250 MB oladi.
+# Avval yuklash, ma'lumot olish va Shazam uchun ALOHIDA navbatlar bor edi, shuning uchun MAX_CONCURRENT_JOBS=1 bo'lsa ham
+# ular bir vaqtda ishlab, 512 MB dan oshib ketardi (OOM). Endi hammasi BITTA umumiy navbatdan o'tadi.
+class _CountedSem:
+    """asyncio.Semaphore + hisoblagichlar: nechta ish bajarilyapti (running) va nechtasi NAVBATDA (waiting).
+    Navbat uzunligini bilish kerak: ko'p odam kirganda yangi so'rovlarni xotira to'lib qulashidan OLDIN muloyim rad etamiz."""
+
+    def __init__(self, n: int):
+        self._sem = asyncio.Semaphore(n)
+        self.waiting = 0
+        self.running = 0
+
+    async def acquire(self):
+        self.waiting += 1
+        try:
+            await self._sem.acquire()
+        finally:
+            self.waiting -= 1
+        self.running += 1
+
+    def release(self):
+        self.running -= 1
+        self._sem.release()
+
+    async def __aenter__(self):
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *exc):
+        self.release()
+        return False
+
+
+_heavy_semaphore = _CountedSem(MAX_CONCURRENT_JOBS)
+
+
+def queue_waiting() -> int:
+    """Og'ir ish (yuklash/aniqlash) uchun navbatda kutayotganlar soni."""
+    return _heavy_semaphore.waiting
+
+
+def queue_running() -> int:
+    return _heavy_semaphore.running
+_download_semaphore = _heavy_semaphore
 # Havola ma'lumotini olish va qidiruv ham yt-dlp ishga tushiradi — sekin serverda ular parallel ishlasa hammasi
 # sekinlashib, vaqt chegarasiga uriladi. Shuning uchun ular NAVBAT bilan ishlaydi (vaqt chegarasi faqat ishlash vaqtiga tegishli).
-_info_semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+_info_semaphore = _heavy_semaphore                       # havola ma'lumoti (yt-dlp + Deno) — og'ir
+_search_semaphore = asyncio.Semaphore(1)                 # qidiruv (--flat-playlist, Deno'siz) — yengilroq, alohida
 # Tashqi jarayonlar (yt-dlp, ffmpeg, deno) PASTROQ ustuvorlik bilan ishlaydi: sekin serverda ular protsessorni
 # to'liq egallasa, botning o'zi (va /health javobi) qotib qoladi. nice 10 — botga doim birinchi navbat beriladi.
 CHILD_NICE = int(os.environ.get("CHILD_NICE", "10"))
@@ -129,7 +173,7 @@ async def _run_proc(cmd: list, timeout: float, env: dict = None) -> tuple:
 async def search_media(query: str, limit: int = 5) -> list:
     try:
         cmd = [*YTDLP, f"ytsearch{limit}:{query}", "--dump-json", "--no-download", "--flat-playlist"]
-        async with _info_semaphore:
+        async with _search_semaphore:
             _rc, stdout, _ = await _run_proc(cmd, SEARCH_TIMEOUT)
         results = []
         if stdout:
@@ -670,7 +714,7 @@ def pick_best_result(query: str, results: list):
     return best
 
 
-_shazam_sem = asyncio.Semaphore(int(os.environ.get("SHAZAM_WORKERS", "1")))   # bir vaqtda ishlaydigan Shazam jarayonlari
+_shazam_sem = _heavy_semaphore   # bir vaqtda ishlaydigan Shazam jarayonlari
 _SHAZAM_WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shazam_worker.py")
 
 
@@ -843,6 +887,11 @@ def _ytdlp_strategies(url: str, out_template: str, audio_quality: str = "3") -> 
 
 @auto_heal
 async def _download_for_recognition(url: str) -> tuple:
+    async with _heavy_semaphore:        # yt-dlp (+Deno) — umumiy navbatda (xotira)
+        return await _download_for_recognition_inner(url)
+
+
+async def _download_for_recognition_inner(url: str) -> tuple:
     """
     Linkdan aniqlash uchun audio yuklaydi. Qaytaradi: (fayl_yoli | None, xato_matni | None).
     Har bir muvaffaqiyatsizlik logga yoziladi (avval jim yutilardi).
