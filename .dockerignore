@@ -1,0 +1,13 @@
+.env
+cookies.txt
+*.session
+*.session-journal
+__pycache__/
+*.pyc
+tmp_voxlink/
+logs/
+.git/
+venv/
+*.db
+*.db-wal
+*.db-shm
