@@ -913,7 +913,7 @@ class _Breaker:
 _BREAKERS = {"shazam": _Breaker("Shazam"), "acrcloud": _Breaker("ACRCloud"), "audd": _Breaker("AudD")}
 
 
-async def recognize_music(source: str) -> dict:
+async def _recognize_one(source: str) -> dict:
     """
     Musiqa aniqlash — Shazam -> ACRCloud -> AudD zanjiri.
     Natija har doim aniq sabab bilan qaytadi:
@@ -965,3 +965,84 @@ async def recognize_music(source: str) -> dict:
                 os.remove(audio_path)
             except Exception:
                 pass
+
+
+# ==================== 3 BO'LAKLI TEKSHIRUV ====================
+
+CLIP_SECONDS = 12
+
+
+async def _duration(path: str) -> float:
+    try:
+        _, _, err = await _run_proc(["ffmpeg", "-hide_banner", "-i", path], 30)
+        m = re.search(r"Duration: (\d+):(\d+):(\d+\.?\d*)", err.decode(errors="ignore"))
+        return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0.0
+    except Exception as e:
+        logger.warning("davomiylik aniqlanmadi: %s", e)
+        return 0.0
+
+
+async def _cut(path: str, start: float, out: str) -> bool:
+    try:
+        rc, _, _ = await _run_proc(
+            ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.1f}", "-i", path, "-t", str(CLIP_SECONDS),
+             "-vn", "-ac", "1", "-ar", "44100", out], 60)
+        return rc == 0 and os.path.exists(out)
+    except Exception as e:
+        logger.warning("bo'lak kesilmadi: %s", e)
+        return False
+
+
+def _song_key(r: dict) -> str:
+    title = re.sub(r"[(\[].*?[)\]]", "", r.get("title", ""))
+    return " ".join(title.lower().split()) + "|" + r.get("artist", "").lower()[:6]
+
+
+async def _recognize_parts(path: str) -> dict:
+    """Boshi, o'rtasi va oxiridan bo'lak oladi. Ikkitasi bir xil chiqsa — ishonchli javob."""
+    total = await _duration(path)
+    room = total - CLIP_SECONDS
+    # qisqa audioda bo'laklar deyarli ustma-ust tushadi — bitta urinish kifoya
+    if room < CLIP_SECONDS or not shutil.which("ffmpeg"):
+        return await _recognize_one(path)
+
+    found, misses = [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, pos in enumerate((0.05, 0.5, 0.9)):
+            clip = os.path.join(tmp, f"part{i}.wav")
+            if not await _cut(path, room * pos, clip):
+                continue
+            r = await _recognize_one(clip)
+            if not r.get("found"):
+                misses.append(r)
+                continue
+            if any(_song_key(r) == _song_key(x) for x in found):
+                return r
+            found.append(r)
+
+    if found:
+        best = dict(found[0], uncertain=True)
+        best["alternatives"] = [f"{x.get('artist', '')} — {x.get('title', '')}" for x in found[1:]]
+        return best
+    return misses[-1] if misses else await _recognize_one(path)
+
+
+async def recognize_music(source: str) -> dict:
+    if source.startswith(("http://", "https://")):
+        path, err = await _download_for_recognition(source)
+        if not path:
+            return {"found": False, "reason": "download_failed", "error": err}
+        try:
+            return await _recognize_parts(path)
+        finally:
+            _rm_quiet(path)
+    if not os.path.exists(source):
+        return {"found": False, "reason": "no_file"}
+    return await _recognize_parts(source)
+
+
+def _rm_quiet(path: str):
+    try:
+        os.remove(path)
+    except OSError:
+        pass

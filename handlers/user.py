@@ -231,6 +231,12 @@ async def show_recognized(message: Message, uid: int, lang: str, result: dict):
     title, artist, cover = result.get("title", ""), result.get("artist", ""), result.get("cover", "")
     store[f"{uid}:rec"] = {"title": title, "artist": artist}
     text = t(lang, "recognized", title=html.escape(title), artist=html.escape(artist))
+    if result.get("uncertain"):
+        note = {"uz": "⚠️ Aniq emas, tekshirib ko'ring.", "ru": "⚠️ Не уверен, проверьте.",
+                "en": "⚠️ Not certain, please check."}
+        text += "\n\n" + note.get(lang, note["uz"])
+        for alt in result.get("alternatives", []):
+            text += "\n• " + html.escape(alt)[:150]
     kb = recognized_actions_kb(lang)
     if cover:
         try:
